@@ -32,7 +32,7 @@ public:
         g.fillRoundedRectangle (b, 8.0f);
         area = b.reduced (6.0f, 18.0f);
 
-        g.setColour (juce::Colours::white.withAlpha (0.05f));
+        g.setColour (ink.withAlpha (0.05f));
         for (int i = 1; i < 4; ++i)
             g.drawHorizontalLine ((int) (area.getY() + area.getHeight() * (float) i / 4.0f), area.getX(), area.getRight());
 
@@ -89,6 +89,9 @@ public:
         g.fillRect (area.getX(), area.getY(), std::max (0.0f, xs - area.getX()), area.getHeight());
         g.fillRect (xe, area.getY(), std::max (0.0f, area.getRight() - xe), area.getHeight());
 
+        g.setColour (hot.withAlpha (0.45f));   // handle between the markers: drag it to move start and end together
+        g.fillRoundedRectangle (xs + 6.0f, area.getY() - 9.0f, std::max (2.0f, xe - xs - 12.0f), 4.0f, 2.0f);
+
         for (float xm : { xs, xe })
         {
             g.setColour (hot);
@@ -109,7 +112,7 @@ public:
         if (prog >= 0.0f)
         {
             const float px = area.getX() + prog * area.getWidth();
-            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.setColour (ink.withAlpha (0.85f));
             g.drawLine (px, area.getY(), px, area.getBottom(), 1.5f);
         }
     }
@@ -122,7 +125,17 @@ public:
         const float xs = msToX (proc.getReal (kf::layerIdx (layer, kf::LP_START)));
         const float xe = msToX ((float) lenMs - proc.getReal (kf::layerIdx (layer, kf::LP_END)));
         const float ds = std::fabs (e.position.x - xs), de = std::fabs (e.position.x - xe);
-        if (std::min (ds, de) < 14.0f) drag = ds <= de ? 0 : 1;
+        if (std::min (ds, de) < 14.0f)
+        {
+            drag = ds <= de ? 0 : 1;
+        }
+        else if (e.position.x > xs && e.position.x < xe)   // the part between the markers moves both together
+        {
+            drag = 2;
+            grabMs = (double) (e.position.x - area.getX()) / (double) std::max (1.0f, area.getWidth()) * lenMs;
+            startAtGrab = proc.getReal (kf::layerIdx (layer, kf::LP_START));
+            endAtGrab = proc.getReal (kf::layerIdx (layer, kf::LP_END));
+        }
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -130,7 +143,13 @@ public:
         if (drag < 0 || area.getWidth() < 4.0f) return;
         const double ms = (double) (e.position.x - area.getX()) / (double) area.getWidth() * lenMs;
 
-        if (drag == 0)
+        if (drag == 2)
+        {
+            const double delta = juce::jlimit (-(double) startAtGrab, (double) endAtGrab, ms - grabMs);
+            proc.setReal (kf::layerIdx (layer, kf::LP_START), (float) ((double) startAtGrab + delta));
+            proc.setReal (kf::layerIdx (layer, kf::LP_END), (float) ((double) endAtGrab - delta));
+        }
+        else if (drag == 0)
             proc.setReal (kf::layerIdx (layer, kf::LP_START),
                           (float) juce::jlimit (0.0, std::max (0.0, lenMs - proc.getReal (kf::layerIdx (layer, kf::LP_END)) - 4.0), ms));
         else
@@ -143,6 +162,8 @@ public:
     void mouseUp (const juce::MouseEvent&) override { drag = -1; }
 
 private:
+    double grabMs = 0.0;
+    float startAtGrab = 0.0f, endAtGrab = 0.0f;
     float msToX (float ms) const { return area.getX() + (float) (ms / std::max (1.0, lenMs)) * area.getWidth(); }
 
     void buildPeaks (const KickSample& s, int w, int ver)
@@ -212,7 +233,8 @@ public:
     void tick() override
     {
         wave.tick();
-        if ((int) std::lround (proc.getReal (kf::layerIdx (layer, kf::LP_SRC))) != src) rebuild();
+        if ((int) std::lround (proc.getReal (kf::layerIdx (layer, kf::LP_SRC))) != src
+            || (int) std::lround (proc.getReal (kf::layerIdx (layer, kf::LP_MODE))) != mode) rebuild();
     }
 
     void paint (juce::Graphics& g) override
@@ -231,16 +253,17 @@ public:
         title.setBounds (head);
         r.removeFromTop (6);
 
-        wave.setBounds (r.removeFromLeft (std::max (260, r.getWidth() * 2 / 5)));
+        wave.setBounds (r.removeFromLeft (std::max (230, r.getWidth() / 3)));
         r.removeFromLeft (10);
 
-        int x = r.getX(), y = r.getY(), rowH = 0;
+        int x = r.getX(), y = r.getY(), rowH = 0, lastH = 0;
         for (auto& it : items)
         {
-            if (x + it.w > r.getRight() && x > r.getX()) { x = r.getX(); y += rowH + 2; rowH = 0; }
+            if ((x + it.w > r.getRight() && x > r.getX()) || (it.h != lastH && rowH > 0 && it.h < 60 && lastH >= 60)) { x = r.getX(); y += rowH + 4; rowH = 0; }
             it.c->setBounds (x, y, it.w, it.h);
             x += it.w + 2;
             rowH = std::max (rowH, it.h);
+            lastH = it.h;
         }
     }
 
@@ -258,6 +281,7 @@ private:
         items.clear();
         const auto col = layerColour (layer);
         src = (int) std::lround (proc.getReal (kf::layerIdx (layer, kf::LP_SRC)));
+        mode = (int) std::lround (proc.getReal (kf::layerIdx (layer, kf::LP_MODE)));
 
         title.setText ("Layer " + juce::String (layer + 1), juce::dontSendNotification);
         title.setColour (juce::Label::textColourId, col);
@@ -267,37 +291,51 @@ private:
         addAndMakeVisible (*srcCombo);
 
         auto L = [this] (int p) { return kf::layerIdx (layer, p); };
-        auto knob = [&] (int p, const char* name) { add (std::make_unique<PKnob> (proc, L (p), name, col), 74, 100); };
+        auto knob = [&] (int p, const char* name) { add (std::make_unique<PKnob> (proc, L (p), name, col), 62, 88); };
 
         knob (kf::LP_PITCH, "Pitch");
-        knob (kf::LP_ROOT, "Root note");
 
         if (src == 0)
         {
-            knob (kf::LP_PRE, "Silence before");
+            knob (kf::LP_ROOT, "Root note");
+            knob (kf::LP_PRE, "Pre-silence");
             knob (kf::LP_START, "Start");
             knob (kf::LP_END, "End trim");
-            knob (kf::LP_TAIL, "Silence after");
+            knob (kf::LP_TAIL, "Tail");
             knob (kf::LP_HPF, "Low cut");
             knob (kf::LP_PAN, "Pan");
             knob (kf::LP_STRETCH, "Stretch");
+            knob (kf::LP_FADEOUT, "Fade out");
+            knob (kf::LP_BOOST, "Boost");
+
+            if (mode == 1)   // WSOLA stretching: grain size and search range can be tuned
+            {
+                knob (kf::LP_GRAIN, "Grain");
+                knob (kf::LP_SEARCH, "Search");
+            }
+
             add (std::make_unique<LabeledBox> ("Pitch mode", std::make_unique<PCombo> (proc, L (kf::LP_MODE))), 130, 44);
         }
         else
         {
+            // oscillators have no root note: they sit on C2, or follow the played note, then octave and pitch move them
+            knob (kf::LP_OCT, "Octave");
             knob (kf::LP_LEN, "Length");
+            knob (kf::LP_FADEOUT, "Fade out");
+            knob (kf::LP_BOOST, "Boost");
             knob (kf::LP_HPF, "Low cut");
             knob (kf::LP_PAN, "Pan");
             add (std::make_unique<LabeledBox> ("Wave", std::make_unique<PCombo> (proc, L (kf::LP_WAVE))), 130, 44);
         }
 
-        add (std::make_unique<LabeledBox> ("", std::make_unique<PToggle> (proc, L (kf::LP_KEY), "Pitch follows MIDI note", col)), 170, 44);
+        add (std::make_unique<LabeledBox> ("", std::make_unique<PToggle> (proc, L (kf::LP_KEY), "Follows MIDI note", col)), 150, 44);
+        add (std::make_unique<LabeledBox> ("", std::make_unique<PToggle> (proc, L (kf::LP_GATE), "Stops with the note", col)), 150, 44);
         resized();
     }
 
     KickForgeAudioProcessor& proc;
     WaveEditor wave;
-    int layer = 0, src = 0;
+    int layer = 0, src = 0, mode = 0;
     juce::Label title;
     juce::TextButton drawBtn;
     std::unique_ptr<PCombo> srcCombo;
@@ -306,7 +344,7 @@ private:
 
 //==============================================================================
 // One layer in the list: sample, folder, mute / solo, volume, meter
-class LayerStrip : public juce::Component, public juce::FileDragAndDropTarget
+class LayerStrip : public juce::Component, public juce::FileDragAndDropTarget, public DragHoverSwitch
 {
 public:
     std::function<void (int)> onSelect;
@@ -321,6 +359,7 @@ public:
           vol (p, kf::layerIdx (index, kf::LP_LEVEL), "", layerColour (index), true, kf::layerIdx (index, kf::LP_AMP))
     {
         addMouseListener (this, true);
+        onHover = [this] { if (onSelect) onSelect (slot); };
 
         sampleBtn.onClick = [this] { chooseSample(); };
         addAndMakeVisible (sampleBtn);
@@ -332,16 +371,19 @@ public:
         initBtn.setButtonText ("Init");
         initBtn.onClick = [this]
         {
-            juce::PopupMenu m;
-            m.addItem (1, "Empty this layer (sample, settings, effects, modulation)");
-            juce::Component::SafePointer<LayerStrip> safe (this);
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&initBtn), [safe] (int r)
+            if (! confirmInit)   // first click arms the button, the second one empties the layer
             {
-                if (safe == nullptr || r != 1) return;
-                safe->proc.initLayer (safe->slot);
-                safe->refresh();
-                if (safe->onSelect) safe->onSelect (safe->slot);
-            });
+                confirmInit = true;
+                initBtn.setButtonText ("Sure?");
+                juce::Component::SafePointer<LayerStrip> safe (this);
+                juce::Timer::callAfterDelay (2500, [safe] { if (safe != nullptr) safe->disarmInit(); });
+                return;
+            }
+
+            disarmInit();
+            proc.initLayer (slot);
+            refresh();
+            if (onSelect) onSelect (slot);
         };
         addAndMakeVisible (initBtn);
 
@@ -349,8 +391,8 @@ public:
                          (juce::Component*) &invBtn, (juce::Component*) &keyBtn, (juce::Component*) &vol })
             addAndMakeVisible (*b);
 
-        folderBox.onChange = [this] { folderChanged(); };
-        addAndMakeVisible (folderBox);
+        folderBtn.onClick = [this] { showFolderMenu(); };
+        addAndMakeVisible (folderBtn);
 
         meter.accent = accent;
         meter.source = [this] { return proc.getLevel (slot); };
@@ -383,31 +425,9 @@ public:
             for (const auto& f : d) subs.push_back (f);
         }
 
-        folderBox.clear (juce::dontSendNotification);
-        folderBox.addItem ("All of main folder", 1);
-        folderBox.addItem ("Browse...", 2);
-        folderBox.addSeparator();
-
-        for (size_t i = 0; i < subs.size(); ++i)
-            folderBox.addItem (subs[i].getFileName(), 10 + (int) i);
-
-        int sel = 1;
-        const auto lf = proc.getLayerFolder (slot);
-
-        if (lf.isDirectory())
-        {
-            sel = 0;
-            for (size_t i = 0; i < subs.size(); ++i)
-                if (subs[i] == lf) sel = 10 + (int) i;
-
-            if (sel == 0)
-            {
-                folderBox.addItem (lf.getFileName() + " (custom)", 9);
-                sel = 9;
-            }
-        }
-
-        folderBox.setSelectedId (sel, juce::dontSendNotification);
+        const auto& list = proc.getLayerFolders (slot);
+        folderBtn.setButtonText (list.empty() ? juce::String ("All folders")
+                                              : (list.size() == 1 ? list.front().getFileName() : juce::String ((int) list.size()) + " folders"));
     }
 
     void paint (juce::Graphics& g) override
@@ -448,7 +468,7 @@ public:
         lockBtn.setBounds (b2.removeFromRight (42));  b2.removeFromRight (3);
         invBtn.setBounds (b2.removeFromRight (34));   b2.removeFromRight (3);
         keyBtn.setBounds (b2.removeFromRight (36));   b2.removeFromRight (4);
-        folderBox.setBounds (b2);
+        folderBtn.setBounds (b2);
 
         r.removeFromTop (gapY);
         auto c = r.removeFromTop (20);
@@ -489,32 +509,87 @@ private:
                               });
     }
 
-    void folderChanged()
+    void disarmInit()
     {
-        const int id = folderBox.getSelectedId();
+        confirmInit = false;
+        initBtn.setButtonText ("Init");
+    }
 
-        if (id == 1)
-        {
-            proc.setLayerFolder (slot, juce::File());
-        }
-        else if (id == 2)
-        {
-            chooser = std::make_shared<juce::FileChooser> ("Choose a folder for this layer", proc.getMainFolder());
-            juce::Component::SafePointer<LayerStrip> safe (this);
+    // this layer's favourite folders: random samples come from any of them
+    void showFolderMenu()
+    {
+        rebuildFolderBox();   // pick up sub-folders that appeared since the last refresh
+        const auto& list = proc.getLayerFolders (slot);
+        auto contains = [&list] (const juce::File& f) { for (const auto& x : list) if (x == f) return true; return false; };
 
-            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                                  [safe, c = chooser] (const juce::FileChooser& fc)
-                                  {
-                                      if (safe == nullptr) return;
-                                      const auto f = fc.getResult();
-                                      if (f.isDirectory()) safe->proc.setLayerFolder (safe->slot, f);
-                                      safe->rebuildFolderBox();
-                                  });
-        }
-        else if (id >= 10 && (size_t) (id - 10) < subs.size())
+        juce::PopupMenu m;
+        m.addSectionHeader ("Folders this layer takes random samples from");
+        m.addItem (1, "All of the main folder", true, list.empty());
+
+        for (size_t i = 0; i < subs.size(); ++i)
+            m.addItem (10 + (int) i, subs[i].getFileName(), true, contains (subs[i]));
+
+        bool any = false;
+        for (size_t i = 0; i < list.size(); ++i)
         {
-            proc.setLayerFolder (slot, subs[(size_t) (id - 10)]);
+            bool isSub = false;
+            for (const auto& sf : subs) if (sf == list[i]) isSub = true;
+            if (isSub) continue;
+            if (! any) { m.addSeparator(); any = true; }
+            m.addItem (200 + (int) i, list[i].getFileName() + "   (click to remove)", true, true);
         }
+
+        m.addSeparator();
+        m.addItem (2, "Add another folder...");
+
+        if (! list.empty())
+        {
+            juce::PopupMenu pick;
+            for (size_t i = 0; i < list.size(); ++i) pick.addItem (300 + (int) i, list[i].getFileName());
+            m.addSubMenu ("Load a random sample from", pick);
+            m.addItem (3, "Clear the list");
+        }
+
+        juce::Component::SafePointer<LayerStrip> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&folderBtn), [safe] (int id)
+        {
+            if (safe == nullptr || id <= 0) return;
+            auto& p = safe->proc;
+            const int slot_ = safe->slot;
+            const auto current = p.getLayerFolders (slot_);   // copy: the list changes below
+
+            if (id == 1 || id == 3)
+            {
+                p.clearLayerFolders (slot_);
+            }
+            else if (id == 2)
+            {
+                safe->chooser = std::make_shared<juce::FileChooser> ("Add a folder to this layer", p.getMainFolder());
+                safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                            [safe, c = safe->chooser] (const juce::FileChooser& fc)
+                                            {
+                                                if (safe == nullptr) return;
+                                                const auto f = fc.getResult();
+                                                if (f.isDirectory()) safe->proc.addLayerFolder (safe->slot, f);
+                                                safe->rebuildFolderBox();
+                                            });
+            }
+            else if (id >= 10 && id < 200 && (size_t) (id - 10) < safe->subs.size())
+            {
+                const auto f = safe->subs[(size_t) (id - 10)];
+                int found = -1;
+                for (size_t i = 0; i < current.size(); ++i) if (current[i] == f) found = (int) i;
+                if (found >= 0) p.removeLayerFolder (slot_, found); else p.addLayerFolder (slot_, f);
+            }
+            else if (id >= 200 && id < 300) p.removeLayerFolder (slot_, id - 200);
+            else if (id >= 300 && (size_t) (id - 300) < current.size())
+            {
+                p.loadRandomFrom (slot_, current[(size_t) (id - 300)]);
+                safe->refresh();
+            }
+
+            safe->rebuildFolderBox();
+        });
     }
 
     KickForgeAudioProcessor& proc;
@@ -525,13 +600,14 @@ private:
     juce::TextButton sampleBtn, diceBtn, initBtn;
     PToggle muteBtn, soloBtn, lockBtn, invBtn, keyBtn;
     PKnob vol;
-    juce::ComboBox folderBox;
+    juce::TextButton folderBtn;
+    bool confirmInit = false;
     LevelMeter meter;
     std::vector<juce::File> subs;
     std::shared_ptr<juce::FileChooser> chooser;
 };
 
-class MasterStrip : public juce::Component
+class MasterStrip : public juce::Component, public DragHoverSwitch
 {
 public:
     std::function<void()> onSelect;
@@ -540,9 +616,13 @@ public:
     explicit MasterStrip (KickForgeAudioProcessor& p)
         : proc (p), glideMode (p, kf::globIdx (kf::GP_GLIDE_MODE)),
           glideTime (p, kf::globIdx (kf::GP_GLIDE_MS), "", layerColour (6), true),
-          subCut (p, kf::globIdx (kf::GP_SUBCUT), "", layerColour (6), true)
+          subCut (p, kf::globIdx (kf::GP_SUBCUT), "", layerColour (6), true),
+          gate (p, kf::globIdx (kf::GP_GATE), "Gate", layerColour (6)),
+          lockFx (p, kf::globIdx (kf::GP_LOCKFX), "Lock FX", layerColour (6)),
+          gateRel (p, kf::globIdx (kf::GP_GATE_REL), "", layerColour (6), true)
     {
         addMouseListener (this, true);
+        onHover = [this] { if (onSelect) onSelect(); };
 
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 18);
@@ -558,6 +638,9 @@ public:
         addAndMakeVisible (glideMode);
         addAndMakeVisible (glideTime);
         addAndMakeVisible (subCut);
+        addAndMakeVisible (gate);
+        addAndMakeVisible (lockFx);
+        addAndMakeVisible (gateRel);
     }
 
     void tick() { meter.tick(); }
@@ -580,7 +663,6 @@ public:
         g.drawText ("Master", 14, 6, 120, 20, juce::Justification::centredLeft);
         g.setColour (textLo);
         g.setFont (11.0f);
-        g.drawText ("Click for master effects", 14, 26, 160, 14, juce::Justification::centredLeft);
         g.drawText ("Note glide / portamento", capX, 6, 200, 12, juce::Justification::centredLeft);
         g.drawText ("Sub cut on all sample layers", capX, 44, 200, 12, juce::Justification::centredLeft);
     }
@@ -588,12 +670,17 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (10, 6);
-        auto right = r.removeFromRight (214);
+        auto right = r.removeFromRight (190);
         r.removeFromRight (8);
         capX = right.getX();
 
         meter.setBounds (r.removeFromTop (20).removeFromRight (70).withSizeKeepingCentre (70, 6));
         slider.setBounds (r.removeFromBottom (24));
+        r.removeFromBottom (2);
+        auto mid = r.removeFromBottom (22);   // gate (stops all layers when the note is released), its release time, lock master effects
+        gate.setBounds (mid.removeFromLeft (46));  mid.removeFromLeft (4);
+        lockFx.setBounds (mid.removeFromRight (62)); mid.removeFromRight (4);
+        gateRel.setBounds (mid);
 
         right.removeFromTop (14);
         auto row1 = right.removeFromTop (24);
@@ -610,6 +697,8 @@ private:
     KickForgeAudioProcessor& proc;
     PCombo glideMode;
     PKnob glideTime, subCut;
+    PToggle gate, lockFx;
+    PKnob gateRel;
     KnobSlider slider;
     LevelMeter meter;
     std::unique_ptr<SliderAtt> att;

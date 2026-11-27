@@ -89,6 +89,12 @@ struct Biquad
         set (1.0f, -2.0f * c, 1.0f, 1.0f + al, -2.0f * c, 1.0f - al);
     }
 
+    void setAllpass (float f, float q, double sr)
+    {
+        const float w = kTwoPi * limitFreq (f, sr) / (float) sr, c = std::cos (w), al = std::sin (w) / (2.0f * q);
+        set (1.0f - al, -2.0f * c, 1.0f + al, 1.0f + al, -2.0f * c, 1.0f - al);
+    }
+
     void setBandpass (float f, float q, double sr)
     {
         const float w = kTwoPi * limitFreq (f, sr) / (float) sr, c = std::cos (w), al = std::sin (w) / (2.0f * q);
@@ -152,9 +158,9 @@ struct LR4
 
 //==============================================================================
 // Parameter snapshots (what the audio thread reads each chunk)
-struct TransParams  { bool on = false; float attack = 0.0f, sustain = 0.0f; };
+struct TransParams  { bool on = false; float attack = 0.0f, sustain = 0.0f, speedMs = 0.4f, releaseMs = 150.0f, smoothMs = 3.0f, mix = 1.0f, outDb = 0.0f; };
 struct ShiftParams  { bool on = false; float hz = 0.0f, mix = 1.0f; };
-struct DistParams   { bool on = false; int type = 0; int stages = 1; float drive = 0.3f, shape = 0.0f, tone = 20000.0f, mix = 1.0f; };
+struct DistParams   { bool on = false; int type = 0; int stages = 1; float drive = 0.3f, shape = 0.0f, tone = 20000.0f, mix = 1.0f, preHp = 20.0f, outDb = 0.0f; };
 struct ClipParams   { bool on = false; float driveDb = 0.0f, ceilDb = 0.0f, soft = 0.0f; };
 struct EqParams     { bool on = false; float lsF = 60.0f, lsG = 0.0f, m1F = 120.0f, m1G = 0.0f, m1Q = 1.0f,
                                          m2F = 2500.0f, m2G = 0.0f, m2Q = 1.0f, hsF = 8000.0f, hsG = 0.0f; };
@@ -177,17 +183,17 @@ struct FxParams
 class TransientShaper
 {
 public:
-    void prepare (double sr)
-    {
-        aF = onePoleCoef (sr, 0.4f);  rF = onePoleCoef (sr, 25.0f);
-        aS = onePoleCoef (sr, 25.0f); rS = onePoleCoef (sr, 150.0f);
-        gC = onePoleCoef (sr, 3.0f);
-        reset();
-    }
+    void prepare (double s) { sr = s; reset(); }
     void reset() { eF = eS = gDb = 0.0f; }
 
     void process (float* l, float* r, int n, const TransParams& p)
     {
+        const float speed = std::max (0.05f, p.speedMs);
+        const float aF = onePoleCoef (sr, speed), rF = onePoleCoef (sr, speed * 60.0f);
+        const float aS = onePoleCoef (sr, speed * 60.0f), rS = onePoleCoef (sr, std::max (5.0f, p.releaseMs));
+        const float gC = onePoleCoef (sr, std::max (0.2f, p.smoothMs));
+        const float outG = dbToGain (p.outDb), mix = clampf (p.mix, 0.0f, 1.0f);
+
         for (int i = 0; i < n; ++i)
         {
             const float x = std::max (std::fabs (l[i]), std::fabs (r[i]));
@@ -197,15 +203,15 @@ public:
             const float target = p.attack * std::min (std::max (d, 0.0f), 12.0f)
                                + p.sustain * std::min (std::max (-d, 0.0f), 12.0f);
             gDb += gC * (target - gDb);
-            const float g = dbToGain (gDb);
+            const float g = 1.0f + (dbToGain (gDb) * outG - 1.0f) * mix;
             l[i] *= g;
             r[i] *= g;
         }
     }
 
 private:
-    float aF = 0.1f, rF = 0.01f, aS = 0.01f, rS = 0.001f, gC = 0.01f;
     float eF = 0.0f, eS = 0.0f, gDb = 0.0f;
+    double sr = 44100.0;
 };
 
 //==============================================================================
@@ -296,7 +302,7 @@ public:
 
     void reset()
     {
-        for (int c = 0; c < 2; ++c) { lp[c].reset(); dcX[c] = dcY[c] = held[c] = 0.0f; cnt[c] = 0; }
+        for (int c = 0; c < 2; ++c) { lp[c].reset(); pre[c].reset(); dcX[c] = dcY[c] = held[c] = 0.0f; cnt[c] = 0; }
     }
 
     static float driveGain (float drive) { return dbToGain (drive * 40.0f); }
@@ -348,28 +354,32 @@ public:
         const float levels = std::pow (2.0f, 15.0f - p.drive * 14.0f);
         const int hold = 1 + (int) (p.shape * 40.0f);
         const int stages = std::max (1, std::min (4, p.stages));
-        const bool useTone = p.tone < 19000.0f;
+        const bool useTone = p.tone < 19000.0f, usePre = p.preHp > 20.5f;
+        const float outG = dbToGain (p.outDb);
         float* d[2] = { l, r };
 
         for (int c = 0; c < 2; ++c)
         {
             if (useTone)
                 lp[c].setLowpass (p.tone, 0.7071f, sr);
+            if (usePre)
+                pre[c].setHighpass (p.preHp, 0.7071f, sr);
 
             for (int i = 0; i < n; ++i)
             {
                 const float x = d[c][i];
+                const float xs = usePre ? pre[c].process (x) : x;
                 float wet;
 
                 if (crush)
                 {
-                    if (cnt[c] <= 0) { held[c] = std::round (x * levels) / levels; cnt[c] = hold; }
+                    if (cnt[c] <= 0) { held[c] = std::round (xs * levels) / levels; cnt[c] = hold; }
                     --cnt[c];
                     wet = held[c];
                 }
                 else
                 {
-                    wet = x;
+                    wet = xs;
                     for (int s = 0; s < stages; ++s) wet = shapeSample (wet, p.type, g, comp, p.shape);
                     const float y = wet - dcX[c] + dcR * dcY[c];
                     dcX[c] = wet;
@@ -380,13 +390,13 @@ public:
                 if (useTone)
                     wet = lp[c].process (wet);
 
-                d[c][i] = x + (wet - x) * p.mix;
+                d[c][i] = x + (wet * outG - x) * p.mix;
             }
         }
     }
 
 private:
-    Biquad lp[2];
+    Biquad lp[2], pre[2];
     float dcX[2] = { 0.0f, 0.0f }, dcY[2] = { 0.0f, 0.0f }, held[2] = { 0.0f, 0.0f };
     int cnt[2] = { 0, 0 };
     double sr = 44100.0;

@@ -11,12 +11,33 @@ static juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "out", 1 }, "Output",
                                                              juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f));
 
-    for (int i = 0; i < 4; ++i)
-        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "macro" + juce::String (i + 1), 1 },
+    for (int i = 0; i < kf::kMacros; ++i)
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "macro" + juce::String (i + 1), i < 4 ? 1 : 2 },
                                                                  "Macro " + juce::String (i + 1),
                                                                  juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f));
     return layout;
 }
+
+// One of the 64 generic automation slots: the host sees "Auto 1: Layer 1 Level" and the like
+class AutoSlotParam : public juce::AudioProcessorParameter
+{
+public:
+    AutoSlotParam (KickForgeAudioProcessor& o, int i) : owner (o), slot (i) {}
+
+    float getValue() const override { return value.load(); }
+    void setValue (float v) override { value.store (v); owner.autoSlotMoved (slot, v); }
+    float getDefaultValue() const override { return 0.0f; }
+    juce::String getName (int maxLen) const override { const auto n = owner.getAutoSlotName (slot); return maxLen > 0 ? n.substring (0, maxLen) : n; }
+    juce::String getLabel() const override { return {}; }
+    float getValueForText (const juce::String& t) const override { return juce::jlimit (0.0f, 1.0f, t.getFloatValue()); }
+    juce::String getText (float v, int) const override { return juce::String (v, 3); }
+    void syncSilently (float v) { value.store (v); }
+
+private:
+    KickForgeAudioProcessor& owner;
+    int slot;
+    std::atomic<float> value { 0.0f };
+};
 
 KickForgeAudioProcessor::KickForgeAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
@@ -25,7 +46,24 @@ KickForgeAudioProcessor::KickForgeAudioProcessor()
     formatManager.registerBasicFormats();
 
     outP = apvts.getRawParameterValue ("out");
-    for (int i = 0; i < 4; ++i) macroP[(size_t) i] = apvts.getRawParameterValue ("macro" + juce::String (i + 1));
+    for (int i = 0; i < kf::kMacros; ++i)
+    {
+        macroP[(size_t) i] = apvts.getRawParameterValue ("macro" + juce::String (i + 1));
+        macroParam[(size_t) i] = apvts.getParameter ("macro" + juce::String (i + 1));
+    }
+
+    autoOf.assign ((size_t) kf::kNumParams, (short) -1);
+
+    for (int i = 0; i < kAutoSlots; ++i)
+    {
+        autoTarget[(size_t) i].store (-1);
+        auto* ap = new AutoSlotParam (*this, i);
+        addParameter (ap);
+        autoParams[(size_t) i] = ap;
+    }
+
+    for (int m = 0; m < kf::kMods; ++m) setShapePts (m, kf::presetPoints (4));
+    loadSettings();
 
     for (auto& a : sampleVersion) a.store (0);
     for (auto& a : levels) a.store (0.0f);
@@ -35,9 +73,34 @@ KickForgeAudioProcessor::KickForgeAudioProcessor()
 
     liveEngine = std::make_unique<Engine> (*this, true);
     previewEngine = std::make_unique<Engine> (*this, false);
+
+    startTimerHz (15);
 }
 
-KickForgeAudioProcessor::~KickForgeAudioProcessor() = default;
+KickForgeAudioProcessor::~KickForgeAudioProcessor()
+{
+    stopTimer();
+}
+
+void KickForgeAudioProcessor::timerCallback()
+{
+    handleRandomiseRequests();
+    updateIrEdits();
+    undoTick (juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown());
+}
+
+void KickForgeAudioProcessor::setN (int idx, float n)
+{
+    if (idx < 0 || idx >= kf::kNumParams) return;
+
+    const float v = kf::clamp01 (n);
+    store.v[(size_t) idx].store (v, std::memory_order_relaxed);
+    ++store.version;
+
+    const int slot = autoOf[(size_t) idx];
+    if (slot >= 0 && autoParams[(size_t) slot] != nullptr)
+        autoParams[(size_t) slot]->setValueNotifyingHost (v);
+}
 
 void KickForgeAudioProcessor::prepareToPlay (double sampleRate, int)
 {
@@ -105,6 +168,16 @@ void KickForgeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
         if (msg.isNoteOn())
             liveEngine->trigger (msg.getNoteNumber());
+        else if (msg.isNoteOff())
+            liveEngine->noteOff();
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            liveEngine->allNotesOff();
+        else if (msg.isController())
+        {
+            const int m = msg.getControllerNumber() - 20;
+            if (m >= 0 && m < kf::kMacros && macroParam[(size_t) m] != nullptr)
+                macroParam[(size_t) m]->setValueNotifyingHost ((float) msg.getControllerValue() / 127.0f);
+        }
     }
 
     if (cursor < numSamples)
@@ -177,13 +250,6 @@ juce::String KickForgeAudioProcessor::getSampleName (int slot) const
     return s != nullptr ? juce::File (s->path).getFileNameWithoutExtension() : juce::String();
 }
 
-static juce::Array<juce::File> findSamples (const juce::File& dir)
-{
-    juce::Array<juce::File> files;
-    dir.findChildFiles (files, juce::File::findFiles, true, "*.wav;*.aif;*.aiff;*.flac");
-    return files;
-}
-
 void KickForgeAudioProcessor::setMainFolder (const juce::File& folder)
 {
     mainFolder = folder;
@@ -194,20 +260,62 @@ void KickForgeAudioProcessor::setMainFolder (const juce::File& folder)
                [] (const juce::File& a, const juce::File& b) { return a.getFileName() < b.getFileName(); });
 
     for (int i = 0; i < kNumSlots; ++i)
-        layerFolder[(size_t) i] = subs.isEmpty() ? juce::File() : subs[i % subs.size()];
+    {
+        layerFolders[(size_t) i].clear();
+        if (! subs.isEmpty()) layerFolders[(size_t) i].push_back (subs[i % subs.size()]);
+    }
+
+    ++store.version;
+}
+
+void KickForgeAudioProcessor::setLayerFolder (int slot, const juce::File& folder)
+{
+    layerFolders[(size_t) slot].clear();
+    if (folder != juce::File()) layerFolders[(size_t) slot].push_back (folder);
+    ++store.version;
+}
+
+void KickForgeAudioProcessor::addLayerFolder (int slot, const juce::File& folder)
+{
+    auto& list = layerFolders[(size_t) slot];
+    if (! folder.isDirectory() || list.size() >= 12) return;
+
+    for (const auto& f : list)
+        if (f == folder) return;
+
+    list.push_back (folder);
+    ++store.version;
+}
+
+void KickForgeAudioProcessor::removeLayerFolder (int slot, int index)
+{
+    auto& list = layerFolders[(size_t) slot];
+    if (index < 0 || index >= (int) list.size()) return;
+    list.erase (list.begin() + index);
+    ++store.version;
+}
+
+static juce::Array<juce::File> findSamples (const juce::File& dir)
+{
+    juce::Array<juce::File> files;
+    dir.findChildFiles (files, juce::File::findFiles, true, "*.wav;*.aif;*.aiff;*.flac");
+    return files;
+}
+
+bool KickForgeAudioProcessor::loadRandomFrom (int slot, const juce::File& folder)
+{
+    const auto files = findSamples (folder);
+    return ! files.isEmpty() && loadSample (slot, files[random.nextInt (files.size())]);
 }
 
 void KickForgeAudioProcessor::randomiseLayer (int slot, bool useLayerFolder)
 {
     if (randOpts.samples)
     {
-        const auto dir = (useLayerFolder && layerFolder[(size_t) slot].isDirectory()) ? layerFolder[(size_t) slot] : mainFolder;
-
-        if (dir.isDirectory())
-        {
-            const auto files = findSamples (dir);
-            if (! files.isEmpty()) loadSample (slot, files[random.nextInt (files.size())]);
-        }
+        juce::File dir = mainFolder;
+        const auto& list = layerFolders[(size_t) slot];
+        if (useLayerFolder && ! list.empty()) dir = list[(size_t) random.nextInt ((int) list.size())];
+        if (dir.isDirectory()) loadRandomFrom (slot, dir);
     }
 
     if (randOpts.startEnd)
@@ -220,6 +328,20 @@ void KickForgeAudioProcessor::randomiseLayer (int slot, bool useLayerFolder)
         setReal (kf::layerIdx (slot, kf::LP_PITCH), (random.nextFloat() * 2.0f - 1.0f) * randOpts.pitchRange);
 }
 
+void KickForgeAudioProcessor::randomiseRack (int scope)
+{
+    for (const auto& sv : getRack (scope))
+    {
+        const auto& ti = kf::fxInfo (sv.type);
+        for (int k = 0; k < ti.n; ++k)
+        {
+            if (ti.p[k].fmt == kf::F_CHOICE || ti.p[k].fmt == kf::F_BOOL) continue;
+            const int idx = kf::slotIdx (scope, sv.id, k);
+            setN (idx, getN (idx) + (random.nextFloat() - 0.5f) * 2.0f * randOpts.amount);
+        }
+    }
+}
+
 void KickForgeAudioProcessor::randomiseAll (bool useLayerFolders)
 {
     auto locked = [this] (int l) { return getReal (kf::layerIdx (l, kf::LP_LOCK)) > 0.5f; };
@@ -229,44 +351,63 @@ void KickForgeAudioProcessor::randomiseAll (bool useLayerFolders)
             randomiseLayer (l, useLayerFolders);
 
     if (randOpts.fx)
+    {
+        const bool lockMaster = getReal (kf::globIdx (kf::GP_LOCKFX)) > 0.5f;
+
         for (int s = 0; s < kNumScopes; ++s)
         {
             if (s < kNumSlots && locked (s)) continue;
-
-            for (const auto& sv : getRack (s))
-            {
-                const auto& ti = kf::fxInfo (sv.type);
-                for (int k = 0; k < ti.n; ++k)
-                {
-                    if (ti.p[k].fmt == kf::F_CHOICE || ti.p[k].fmt == kf::F_BOOL) continue;
-                    const int idx = kf::slotIdx (s, sv.id, k);
-                    setN (idx, getN (idx) + (random.nextFloat() - 0.5f) * 2.0f * randOpts.amount);
-                }
-            }
+            if (s == kNumScopes - 1 && lockMaster) continue;
+            randomiseRack (s);
         }
+    }
 
     if (randOpts.shapes)
         for (int m = 0; m < kf::kMods; ++m)
         {
             if (routesForSource (m).empty()) continue;
 
-            float knot[7];
-            for (float& k : knot) k = random.nextFloat();
-            knot[0] = 1.0f;
+            std::vector<kf::ShapePt> pts;
+            const int n = 4 + random.nextInt (5);
 
-            for (int i = 0; i < kf::kShapeN; ++i)
+            for (int i = 0; i < n; ++i)
             {
-                const float u = (float) i / (float) (kf::kShapeN - 1) * 6.0f;
-                const int k0 = std::min (5, (int) u);
-                const float f = u - (float) k0, sm = f * f * (3.0f - 2.0f * f);
-                setShapePoint (m, i, knot[k0] + (knot[k0 + 1] - knot[k0]) * sm);
+                float x = (float) i / (float) (n - 1);
+                if (i > 0 && i < n - 1) x += (random.nextFloat() - 0.5f) * 0.6f / (float) (n - 1);
+                pts.push_back ({ x, random.nextFloat(), (random.nextFloat() - 0.5f) * 1.2f });
             }
+
+            pts.front().y = 1.0f;
+            pts.back().y = random.nextFloat() * 0.5f;
+            setShapePts (m, pts);
         }
 
     if (randOpts.routes)
         for (int r = 0; r < kf::kMaxRoutes; ++r)
             if (store.routes[r].src.load() >= 0 && store.routes[r].target.load() >= 0)
-                store.routes[r].amount.store (juce::jlimit (-1.0f, 1.0f, store.routes[r].amount.load() + (random.nextFloat() - 0.5f) * randOpts.amount * 2.0f));
+            {
+                const int idx = kf::routeAmtIdx (r);
+                setReal (idx, juce::jlimit (-1.0f, 1.0f, getReal (idx) + (random.nextFloat() - 0.5f) * randOpts.amount * 2.0f));
+            }
+
+    ++store.version;
+}
+
+// Randomise requests that came from modulation (a macro or envelope driving a Randomise switch)
+void KickForgeAudioProcessor::handleRandomiseRequests()
+{
+    const int f = randFlags.exchange (0);
+    if (f == 0) return;
+
+    if ((f & 1) != 0) randomiseAll (true);
+    else if ((f & 2) != 0) randomiseAll (false);
+    else
+        for (int l = 0; l < kNumSlots; ++l)
+            if ((f & (1 << (2 + l))) != 0 && getReal (kf::layerIdx (l, kf::LP_LOCK)) < 0.5f)
+            {
+                randomiseLayer (l, true);
+                if (randOpts.fx) randomiseRack (l);
+            }
 
     ++store.version;
 }
@@ -290,10 +431,18 @@ int KickForgeAudioProcessor::findFreeSlot (int scope) const
 
 static void clearRoutesInRange (kf::Store& st, int lo, int hi)
 {
-    for (auto& r : st.routes)
+    for (int i = 0; i < kf::kMaxRoutes; ++i)
     {
+        auto& r = st.routes[i];
         const int t = r.target.load();
-        if (t >= lo && t <= hi) { r.target.store (-1); r.src.store (-1); r.amount.store (0.0f); }
+
+        if (t >= lo && t <= hi)
+        {
+            r.target.store (-1);
+            r.src.store (-1);
+            r.amount.store (0.0f);
+            st.v[(size_t) kf::routeAmtIdx (i)].store (kf::toNorm (kf::kRouteInfo, 0.0f));
+        }
     }
 }
 
@@ -320,7 +469,7 @@ void KickForgeAudioProcessor::removeFx (int scope, int slotId)
     c.erase (std::remove_if (c.begin(), c.end(), [slotId] (const SlotCfg& s) { return s.id == slotId; }), c.end());
 
     clearRoutesInRange (store, kf::slotIdx (scope, slotId, 0), kf::slotIdx (scope, slotId, kf::kSlotStride - 1));
-    irs[(size_t) scope][(size_t) slotId].reset();
+    irs[(size_t) scope][(size_t) slotId].reset(); irRaw[(size_t) scope][(size_t) slotId].reset(); irApplied[(size_t) scope][(size_t) slotId] = IrApplied();
     store.slotType[scope][slotId].store (-1);
     for (int k = 0; k < kf::kSlotStride; ++k) store.v[(size_t) kf::slotIdx (scope, slotId, k)].store (0.0f);
 
@@ -349,7 +498,7 @@ void KickForgeAudioProcessor::changeFxType (int scope, int slotId, int type)
         if (s.id == slotId)
         {
             s.type = type;
-            irs[(size_t) scope][(size_t) slotId].reset();
+            irs[(size_t) scope][(size_t) slotId].reset(); irRaw[(size_t) scope][(size_t) slotId].reset(); irApplied[(size_t) scope][(size_t) slotId] = IrApplied();
             clearRoutesInRange (store, kf::slotIdx (scope, slotId, 0), kf::slotIdx (scope, slotId, kf::kSlotStride - 1));
             kf::applySlotDefaults (store, scope, slotId, type);
         }
@@ -368,8 +517,19 @@ int KickForgeAudioProcessor::duplicateFx (int scope, int slotId)
             const int type = c[i].type;
             const int nid = addFx (scope, type, (int) i + 1);
             if (nid >= 0)
+            {
                 for (int k = 0; k < kf::kSlotStride; ++k)
                     store.v[(size_t) kf::slotIdx (scope, nid, k)].store (store.v[(size_t) kf::slotIdx (scope, slotId, k)].load());
+
+                if (irRaw[(size_t) scope][(size_t) slotId] != nullptr)
+                {
+                    irRaw[(size_t) scope][(size_t) nid] = irRaw[(size_t) scope][(size_t) slotId];
+                    irs[(size_t) scope][(size_t) nid] = irs[(size_t) scope][(size_t) slotId];
+                    irApplied[(size_t) scope][(size_t) nid] = irApplied[(size_t) scope][(size_t) slotId];
+                    rebuildLive (scope);
+                }
+            }
+
             return nid;
         }
 
@@ -382,7 +542,7 @@ void KickForgeAudioProcessor::clearRack (int scope)
     for (const auto& s : std::vector<SlotCfg> (cfg[(size_t) scope]))
     {
         clearRoutesInRange (store, kf::slotIdx (scope, s.id, 0), kf::slotIdx (scope, s.id, kf::kSlotStride - 1));
-        irs[(size_t) scope][(size_t) s.id].reset();
+        irs[(size_t) scope][(size_t) s.id].reset(); irRaw[(size_t) scope][(size_t) s.id].reset(); irApplied[(size_t) scope][(size_t) s.id] = IrApplied();
         store.slotType[scope][s.id].store (-1);
         for (int k = 0; k < kf::kSlotStride; ++k) store.v[(size_t) kf::slotIdx (scope, s.id, k)].store (0.0f);
     }
@@ -441,6 +601,8 @@ bool KickForgeAudioProcessor::fetchLiveRack (int scope, std::shared_ptr<RackRt>&
 
 bool KickForgeAudioProcessor::loadIR (int scope, int slotId, const juce::File& file)
 {
+    if (scope < 0 || scope >= kNumScopes || slotId < 0 || slotId >= kf::kMaxSlots) return false;
+
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0) return false;
 
@@ -458,19 +620,73 @@ bool KickForgeAudioProcessor::loadIR (int scope, int slotId, const juce::File& f
 
     {
         const juce::ScopedLock sl (cfgLock);
-        irs[(size_t) scope][(size_t) slotId] = ir;
+        irRaw[(size_t) scope][(size_t) slotId] = ir;
+        irApplied[(size_t) scope][(size_t) slotId] = IrApplied();
     }
 
+    applyIrEdit (scope, slotId);   // the edit knobs keep their settings when an impulse response is replaced
     ++store.version;
-    rebuildLive (scope);
     return true;
+}
+
+void KickForgeAudioProcessor::applyIrEdit (int scope, int slotId)
+{
+    std::shared_ptr<const kf::IRData> raw;
+
+    {
+        const juce::ScopedLock sl (cfgLock);
+        raw = irRaw[(size_t) scope][(size_t) slotId];
+    }
+
+    if (raw == nullptr) return;
+
+    float vals[5];
+    for (int k = 0; k < 5; ++k) vals[k] = getReal (kf::slotIdx (scope, slotId, 5 + k));
+
+    kf::IrEdit e;
+    e.startMs = vals[0]; e.endMs = vals[1]; e.stretch = vals[2]; e.fadeMs = vals[3]; e.reverse = vals[4] > 0.5f;
+    std::shared_ptr<const kf::IRData> edited = kf::processIR (*raw, raw->sr, e);
+
+    {
+        const juce::ScopedLock sl (cfgLock);
+        irs[(size_t) scope][(size_t) slotId] = edited;
+        for (int k = 0; k < 5; ++k) irApplied[(size_t) scope][(size_t) slotId].v[k] = vals[k];
+    }
+
+    rebuildLive (scope);
+}
+
+void KickForgeAudioProcessor::updateIrEdits()
+{
+    for (int scope = 0; scope < kNumScopes; ++scope)
+        for (const auto& sv : getRack (scope))
+        {
+            if (sv.type != kf::FX_CONV) continue;
+
+            bool changed = false;
+            {
+                const juce::ScopedLock sl (cfgLock);
+                if (irRaw[(size_t) scope][(size_t) sv.id] == nullptr) continue;
+
+                for (int k = 0; k < 5; ++k)
+                    changed = changed || std::fabs (getReal (kf::slotIdx (scope, sv.id, 5 + k)) - irApplied[(size_t) scope][(size_t) sv.id].v[k]) > 1.0e-4f;
+            }
+
+            if (changed) applyIrEdit (scope, sv.id);
+        }
 }
 
 juce::String KickForgeAudioProcessor::getIRName (int scope, int slotId) const
 {
     const juce::ScopedLock sl (cfgLock);
-    const auto& ir = irs[(size_t) scope][(size_t) slotId];
+    const auto& ir = irRaw[(size_t) scope][(size_t) slotId];
     return ir != nullptr ? juce::File (juce::String (ir->name)).getFileName() : juce::String();
+}
+
+std::shared_ptr<const kf::IRData> KickForgeAudioProcessor::getIR (int scope, int slotId) const
+{
+    const juce::ScopedLock sl (cfgLock);
+    return irs[(size_t) scope][(size_t) slotId];
 }
 
 void KickForgeAudioProcessor::collectGarbage()
@@ -494,6 +710,7 @@ int KickForgeAudioProcessor::addRoute (int src, int target, int mode, float amou
             rt.src.store (src);
             rt.mode.store (mode);
             rt.amount.store (amount);
+            store.v[(size_t) kf::routeAmtIdx (r)].store (kf::toNorm (kf::kRouteInfo, amount));
             rt.target.store (target);
             ++store.version;
             return r;
@@ -502,12 +719,28 @@ int KickForgeAudioProcessor::addRoute (int src, int target, int mode, float amou
     return -1;
 }
 
+bool KickForgeAudioProcessor::retargetRoute (int r, int newSrc, int newTarget)
+{
+    if (r < 0 || r >= kf::kMaxRoutes || store.routes[r].src.load() < 0) return false;
+    if (newSrc < 0 || newSrc >= kf::kSources || info (newTarget) == nullptr) return false;
+    if (newTarget == kf::routeAmtIdx (r)) return false;   // a route cannot modulate its own amount
+
+    auto& rt = store.routes[r];
+    rt.target.store (-1);
+    rt.src.store (newSrc);
+    rt.target.store (newTarget);
+    ++store.version;
+    return true;
+}
+
 void KickForgeAudioProcessor::removeRoute (int r)
 {
     if (r < 0 || r >= kf::kMaxRoutes) return;
+    clearRoutesInRange (store, kf::routeAmtIdx (r), kf::routeAmtIdx (r));
     store.routes[r].target.store (-1);
     store.routes[r].src.store (-1);
     store.routes[r].amount.store (0.0f);
+    store.v[(size_t) kf::routeAmtIdx (r)].store (kf::toNorm (kf::kRouteInfo, 0.0f));
     ++store.version;
 }
 
@@ -534,23 +767,282 @@ int KickForgeAudioProcessor::firstFreeModulator() const
     return -1;
 }
 
+std::vector<kf::ShapePt> KickForgeAudioProcessor::getShapePts (int m) const
+{
+    const juce::ScopedLock sl (shapeLock);
+    return shapePts[(size_t) juce::jlimit (0, kf::kMods - 1, m)];
+}
+
+void KickForgeAudioProcessor::setShapePts (int m, std::vector<kf::ShapePt> pts)
+{
+    if (m < 0 || m >= kf::kMods) return;
+
+    for (auto& q : pts) { q.x = kf::clamp01 (q.x); q.y = kf::clamp01 (q.y); q.c = juce::jlimit (-1.0f, 1.0f, q.c); }
+    std::stable_sort (pts.begin(), pts.end(), [] (const kf::ShapePt& a, const kf::ShapePt& b) { return a.x < b.x; });
+
+    if (pts.empty())
+    {
+        kf::ShapePt p;
+        p.x = 0.0f; p.y = 1.0f;
+        pts.push_back (p);
+    }
+
+    if (pts.front().x > 0.0f)
+    {
+        kf::ShapePt p;
+        p.x = 0.0f; p.y = pts.front().y;
+        pts.insert (pts.begin(), p);
+    }
+
+    if (pts.back().x < 1.0f)
+    {
+        kf::ShapePt p;
+        p.x = 1.0f; p.y = pts.back().y;
+        pts.push_back (p);
+    }
+
+    float table[kf::kShapeN];
+    kf::renderShape (pts, table);
+    for (int i = 0; i < kf::kShapeN; ++i) store.shapes[(size_t) m][(size_t) i].store (table[i], std::memory_order_relaxed);
+
+    {
+        const juce::ScopedLock sl (shapeLock);
+        shapePts[(size_t) m] = std::move (pts);
+    }
+
+    ++store.version;
+}
+
+void KickForgeAudioProcessor::shapePreset (int m, int preset)
+{
+    setShapePts (m, kf::presetPoints (preset, (unsigned) juce::Random::getSystemRandom().nextInt()));
+}
+
 void KickForgeAudioProcessor::smoothShape (int m)
 {
+    float t[kf::kShapeN], u[kf::kShapeN];
+    kf::renderShape (getShapePts (m), t);
+
     for (int pass = 0; pass < 2; ++pass)
     {
-        std::array<float, kf::kShapeN> tmp;
-        for (int i = 0; i < kf::kShapeN; ++i) tmp[(size_t) i] = getShapePoint (m, i);
-
         for (int i = 0; i < kf::kShapeN; ++i)
         {
             float sum = 0.0f;
             int count = 0;
-            for (int k = std::max (0, i - 3); k <= std::min (kf::kShapeN - 1, i + 3); ++k) { sum += tmp[(size_t) k]; ++count; }
-            store.shapes[(size_t) m][(size_t) i].store (sum / (float) count);
+            for (int k = std::max (0, i - 3); k <= std::min (kf::kShapeN - 1, i + 3); ++k) { sum += t[k]; ++count; }
+            u[i] = sum / (float) count;
         }
+
+        std::copy (u, u + kf::kShapeN, t);
     }
 
-    ++store.version;
+    setShapePts (m, kf::tableToPoints (t));
+}
+
+// Shapes travel through the system clipboard, so they can also be pasted into another KickForge
+void KickForgeAudioProcessor::copyShape (int m)
+{
+    juce::SystemClipboard::copyTextToClipboard ("KFSHAPE:" + juce::String (kf::shapeToString (getShapePts (m))));
+}
+
+bool KickForgeAudioProcessor::hasShapeClip() const
+{
+    return juce::SystemClipboard::getTextFromClipboard().startsWith ("KFSHAPE:");
+}
+
+bool KickForgeAudioProcessor::pasteShape (int m)
+{
+    const auto text = juce::SystemClipboard::getTextFromClipboard();
+    if (! text.startsWith ("KFSHAPE:")) return false;
+
+    auto pts = kf::shapeFromString (text.fromFirstOccurrenceOf ("KFSHAPE:", false, false).toStdString());
+    if (pts.size() < 2) return false;
+
+    setShapePts (m, pts);
+    return true;
+}
+
+//==============================================================================
+// Host automation slots
+int KickForgeAudioProcessor::findAutoSlot (int paramIdx) const
+{
+    return (paramIdx >= 0 && (size_t) paramIdx < autoOf.size()) ? (int) autoOf[(size_t) paramIdx] : -1;
+}
+
+juce::String KickForgeAudioProcessor::getAutoSlotName (int slot) const
+{
+    juce::String n = "Auto " + juce::String (slot + 1);
+    const int idx = (slot >= 0 && slot < kAutoSlots) ? autoTarget[(size_t) slot].load() : -1;
+    if (idx >= 0) n << ": " << juce::String (kf::targetName (store, idx));
+    return n;
+}
+
+void KickForgeAudioProcessor::clearAutoSlot (int slot)
+{
+    if (slot < 0 || slot >= kAutoSlots) return;
+
+    const int idx = autoTarget[(size_t) slot].exchange (-1);
+    if (idx >= 0 && (size_t) idx < autoOf.size() && autoOf[(size_t) idx] == slot) autoOf[(size_t) idx] = -1;
+    updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withParameterInfoChanged (true));
+}
+
+void KickForgeAudioProcessor::assignAutoSlot (int slot, int paramIdx)
+{
+    if (slot < 0 || slot >= kAutoSlots || info (paramIdx) == nullptr) return;
+
+    const int old = findAutoSlot (paramIdx);
+    if (old >= 0 && old != slot) clearAutoSlot (old);
+    clearAutoSlot (slot);
+
+    autoTarget[(size_t) slot].store (paramIdx);
+    autoOf[(size_t) paramIdx] = (short) slot;
+
+    if (autoParams[(size_t) slot] != nullptr) autoParams[(size_t) slot]->setValueNotifyingHost (getN (paramIdx));
+    updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withParameterInfoChanged (true));
+}
+
+void KickForgeAudioProcessor::autoSlotMoved (int slot, float value)
+{
+    const int idx = autoTarget[(size_t) slot].load();
+    if (idx < 0 || idx >= kf::kNumParams) return;
+
+    store.v[(size_t) idx].store (kf::clamp01 (value), std::memory_order_relaxed);
+    ++autoVersion;
+}
+
+void KickForgeAudioProcessor::beginGesture (int paramIdx)
+{
+    const int slot = findAutoSlot (paramIdx);
+    if (slot >= 0 && autoParams[(size_t) slot] != nullptr) autoParams[(size_t) slot]->beginChangeGesture();
+}
+
+void KickForgeAudioProcessor::endGesture (int paramIdx)
+{
+    const int slot = findAutoSlot (paramIdx);
+    if (slot >= 0 && autoParams[(size_t) slot] != nullptr) autoParams[(size_t) slot]->endChangeGesture();
+}
+
+//==============================================================================
+// Undo / redo: the whole patch is saved as text once an edit has settled
+void KickForgeAudioProcessor::undoTick (bool userBusy)
+{
+    const int v = store.version.load();
+    const double now = juce::Time::getMillisecondCounterHiRes();
+
+    if (undoSeenVersion < 0)
+    {
+        if (auto xml = toTree().createXml()) undoCurrent = xml->toString();
+        undoSeenVersion = v;
+        return;
+    }
+
+    if (v != undoSeenVersion)
+    {
+        undoSeenVersion = v;
+        undoDirty = true;
+        undoChangeMs = now;
+    }
+
+    if (undoDirty && ! userBusy && now - undoChangeMs > 400.0)
+        undoCapture();
+}
+
+void KickForgeAudioProcessor::undoCapture()
+{
+    undoDirty = false;
+    auto xml = toTree().createXml();
+    if (xml == nullptr) return;
+
+    const auto snap = xml->toString();
+    if (snap == undoCurrent) return;
+
+    undoStack.push_back (undoCurrent);
+    if (undoStack.size() > 100) undoStack.erase (undoStack.begin());
+    undoCurrent = snap;
+    redoStack.clear();
+}
+
+void KickForgeAudioProcessor::applySnapshot (const juce::String& xml)
+{
+    if (auto parsed = juce::parseXML (xml))
+    {
+        const auto tree = juce::ValueTree::fromXml (*parsed);
+        if (tree.isValid() && tree.hasType ("KF3")) fromTree (tree, false, true);
+    }
+
+    undoSeenVersion = store.version.load();
+    undoDirty = false;
+}
+
+bool KickForgeAudioProcessor::undo()
+{
+    if (undoDirty) undoCapture();
+    if (undoStack.empty()) return false;
+
+    redoStack.push_back (undoCurrent);
+    undoCurrent = undoStack.back();
+    undoStack.pop_back();
+    applySnapshot (undoCurrent);
+    return true;
+}
+
+bool KickForgeAudioProcessor::redo()
+{
+    if (undoDirty) undoCapture();
+    if (redoStack.empty()) return false;
+
+    undoStack.push_back (undoCurrent);
+    undoCurrent = redoStack.back();
+    redoStack.pop_back();
+    applySnapshot (undoCurrent);
+    return true;
+}
+
+//==============================================================================
+// Settings that stay with the user (theme, preset folder)
+void KickForgeAudioProcessor::loadSettings()
+{
+    juce::PropertiesFile::Options o;
+    o.applicationName = "KickForge";
+    o.filenameSuffix = ".settings";
+    o.folderName = "KickForge";
+    o.osxLibrarySubFolder = "Application Support";
+    o.commonToAllUsers = false;
+    o.ignoreCaseOfKeyNames = true;
+
+    settings = std::make_unique<juce::PropertiesFile> (o);
+    theme = settings->getIntValue ("theme", 0);
+}
+
+void KickForgeAudioProcessor::setTheme (int t)
+{
+    theme = t;
+
+    if (settings != nullptr)
+    {
+        settings->setValue ("theme", t);
+        settings->saveIfNeeded();
+    }
+}
+
+void KickForgeAudioProcessor::setPresetBase (const juce::File& dir)
+{
+    if (settings != nullptr)
+    {
+        settings->setValue ("presetBase", dir.getFullPathName());
+        settings->saveIfNeeded();
+    }
+}
+
+juce::File KickForgeAudioProcessor::getPresetBase() const
+{
+    if (settings != nullptr)
+    {
+        const auto custom = settings->getValue ("presetBase");
+        if (custom.isNotEmpty() && juce::File (custom).isDirectory()) return juce::File (custom);
+    }
+
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("KickForge");
 }
 
 //==============================================================================
@@ -560,34 +1052,44 @@ void KickForgeAudioProcessor::initLayer (int l)
     clearSample (l);
     clearRack (l);
     clearRoutesInRange (store, kf::layerIdx (l, 0), kf::layerIdx (l, kf::kLayerStride - 1));
+    clearRoutesInRange (store, kf::layerIdx (l, kf::kLayerStride), kf::layerIdx (l, kf::LP_TOTAL - 1));
 
-    for (int p = 0; p < kf::LP_COUNT; ++p)
+    for (int p = 0; p < kf::LP_TOTAL; ++p)
         store.v[(size_t) kf::layerIdx (l, p)].store (kf::toNorm (kf::kLayerInfo[p], kf::kLayerInfo[p].def));
 
-    layerFolder[(size_t) l] = juce::File();
+    layerFolders[(size_t) l].clear();
     ++store.version;
 }
 
-void KickForgeAudioProcessor::initPatch()
+// keepPerformanceControls: undo / redo leave the output level and the 16 macros where the player put them
+void KickForgeAudioProcessor::initPatch (bool keepPerformanceControls)
 {
     for (int l = 0; l < kNumSlots; ++l) initLayer (l);
     clearRack (kNumScopes - 1);
 
-    for (auto& r : store.routes) { r.target.store (-1); r.src.store (-1); r.amount.store (0.0f); }
+    for (int r = 0; r < kf::kMaxRoutes; ++r)
+    {
+        store.routes[r].target.store (-1);
+        store.routes[r].src.store (-1);
+        store.routes[r].amount.store (0.0f);
+        store.v[(size_t) kf::routeAmtIdx (r)].store (kf::toNorm (kf::kRouteInfo, 0.0f));
+    }
 
     for (int m = 0; m < kf::kMods; ++m)
     {
         for (int p = 0; p < kf::MP_COUNT; ++p)
             store.v[(size_t) kf::modIdx (m, p)].store (kf::toNorm (kf::kModInfo[p], kf::kModInfo[p].def));
-        store.setShapePreset (m, 4);
+        setShapePts (m, kf::presetPoints (4));
     }
 
     for (int g = 0; g < kf::GP_COUNT; ++g)
         store.v[(size_t) kf::globIdx (g)].store (kf::toNorm (kf::kGlobalInfo[g], kf::kGlobalInfo[g].def));
 
-    for (auto id : { juce::String ("out"), juce::String ("macro1"), juce::String ("macro2"), juce::String ("macro3"), juce::String ("macro4") })
-        if (auto* p = apvts.getParameter (id))
-            p->setValueNotifyingHost (p->getDefaultValue());
+    if (! keepPerformanceControls)
+    {
+        if (auto* p = apvts.getParameter ("out")) p->setValueNotifyingHost (p->getDefaultValue());
+        for (auto* p : macroParam) if (p != nullptr) p->setValueNotifyingHost (p->getDefaultValue());
+    }
 
     patchName = "Init";
     ++store.version;
@@ -595,8 +1097,7 @@ void KickForgeAudioProcessor::initPatch()
 
 juce::File KickForgeAudioProcessor::presetRoot (bool fxChains) const
 {
-    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                   .getChildFile ("KickForge").getChildFile (fxChains ? "FX Chains" : "Patches");
+    auto dir = getPresetBase().getChildFile (fxChains ? "FX Chains" : "Patches");
     dir.createDirectory();
     return dir;
 }
@@ -609,7 +1110,7 @@ std::vector<juce::File> KickForgeAudioProcessor::listPresets (bool fxChains) con
     return std::vector<juce::File> (files.begin(), files.end());
 }
 
-juce::ValueTree KickForgeAudioProcessor::toTree()
+juce::ValueTree KickForgeAudioProcessor::toTree (bool forHost)
 {
     juce::ValueTree t ("KF3");
     t.setProperty ("name", patchName, nullptr);
@@ -635,37 +1136,57 @@ juce::ValueTree KickForgeAudioProcessor::toTree()
         const juce::ScopedLock sl (cfgLock);
         for (int s = 0; s < kNumScopes; ++s)
             for (int id = 0; id < kf::kMaxSlots; ++id)
-                if (irs[(size_t) s][(size_t) id] != nullptr) irString << s << "." << id << "=" << juce::String (irs[(size_t) s][(size_t) id]->name) << ";";
+                if (irRaw[(size_t) s][(size_t) id] != nullptr) irString << s << "." << id << "=" << juce::String (irRaw[(size_t) s][(size_t) id]->name) << ";";
     }
     t.setProperty ("irs", irString, nullptr);
 
+    // routes keep their index: other routes can modulate their amounts
     juce::String routes;
-    for (const auto& r : store.routes)
-        if (r.src.load() >= 0 && r.target.load() >= 0)
-            routes << r.src.load() << "," << r.target.load() << "," << r.mode.load() << "," << juce::String (r.amount.load(), 4) << ";";
+    for (int r = 0; r < kf::kMaxRoutes; ++r)
+    {
+        const auto& rt = store.routes[r];
+        if (rt.src.load() >= 0 && rt.target.load() >= 0)
+            routes << r << "," << rt.src.load() << "," << rt.target.load() << "," << rt.mode.load() << ","
+                   << juce::String (kf::toReal (kf::kRouteInfo, getN (kf::routeAmtIdx (r))), 4) << ";";
+    }
     t.setProperty ("routes", routes, nullptr);
 
     for (int m = 0; m < kf::kMods; ++m)
-    {
-        juce::StringArray pts;
-        for (int i = 0; i < kf::kShapeN; ++i) pts.add (juce::String (getShapePoint (m, i), 3));
-        t.setProperty ("shape" + juce::String (m), pts.joinIntoString (","), nullptr);
-    }
+        t.setProperty ("pts" + juce::String (m), juce::String (kf::shapeToString (getShapePts (m))), nullptr);
 
     for (int l = 0; l < kNumSlots; ++l)
     {
         const auto s = getSample (l);
         t.setProperty ("path" + juce::String (l), s != nullptr ? s->path : juce::String(), nullptr);
-        t.setProperty ("lfolder" + juce::String (l), layerFolder[(size_t) l].getFullPathName(), nullptr);
+
+        juce::StringArray folders;
+        for (const auto& f : layerFolders[(size_t) l]) folders.add (f.getFullPathName());
+        t.setProperty ("lfolders" + juce::String (l), folders.joinIntoString ("|"), nullptr);
+    }
+
+    if (forHost)
+    {
+        juce::String am;
+        for (int i = 0; i < kAutoSlots; ++i)
+            if (autoTarget[(size_t) i].load() >= 0) am << i << "=" << autoTarget[(size_t) i].load() << ";";
+        t.setProperty ("automap", am, nullptr);
     }
 
     t.addChild (apvts.copyState(), -1, nullptr);
     return t;
 }
 
-void KickForgeAudioProcessor::fromTree (const juce::ValueTree& t)
+void KickForgeAudioProcessor::fromTree (const juce::ValueTree& t, bool fromHost, bool keepPerformanceControls)
 {
-    initPatch();
+    // keep what is already loaded, so undo does not read the same files from disk again
+    std::array<std::shared_ptr<KickSample>, kNumSlots> keepSamples;
+    {
+        const juce::SpinLock::ScopedLockType lock (sampleLock);
+        keepSamples = samples;
+    }
+    const auto keepIr = irRaw;
+
+    initPatch (keepPerformanceControls);
 
     patchName = t.getProperty ("name", "Init").toString();
     mainFolder = juce::File (t.getProperty ("folder").toString());
@@ -694,20 +1215,6 @@ void KickForgeAudioProcessor::fromTree (const juce::ValueTree& t)
 
     {
         juce::StringArray toks;
-        toks.addTokens (t.getProperty ("irs").toString(), ";", "");
-
-        for (const auto& tk : toks)
-        {
-            const int eq = tk.indexOfChar ('=');
-            if (eq < 3) continue;
-            juce::StringArray f;
-            f.addTokens (tk.substring (0, eq), ".", "");
-            if (f.size() == 2) loadIR (f[0].getIntValue(), f[1].getIntValue(), juce::File (tk.substring (eq + 1)));
-        }
-    }
-
-    {
-        juce::StringArray toks;
         toks.addTokens (t.getProperty ("params").toString(), ",", "");
 
         for (const auto& tk : toks)
@@ -721,13 +1228,65 @@ void KickForgeAudioProcessor::fromTree (const juce::ValueTree& t)
 
     {
         juce::StringArray toks;
+        toks.addTokens (t.getProperty ("irs").toString(), ";", "");
+
+        for (const auto& tk : toks)
+        {
+            const int eq = tk.indexOfChar ('=');
+            if (eq < 3) continue;
+
+            juce::StringArray f;
+            f.addTokens (tk.substring (0, eq), ".", "");
+            if (f.size() != 2) continue;
+
+            const int s = f[0].getIntValue(), id = f[1].getIntValue();
+            if (s < 0 || s >= kNumScopes || id < 0 || id >= kf::kMaxSlots) continue;
+
+            const auto path = tk.substring (eq + 1);
+            const auto& old = keepIr[(size_t) s][(size_t) id];
+
+            if (old != nullptr && juce::String (old->name) == path)
+            {
+                {
+                    const juce::ScopedLock sl (cfgLock);
+                    irRaw[(size_t) s][(size_t) id] = old;
+                }
+
+                applyIrEdit (s, id);
+            }
+            else
+            {
+                loadIR (s, id, juce::File (path));
+            }
+        }
+    }
+
+    {
+        juce::StringArray toks;
         toks.addTokens (t.getProperty ("routes").toString(), ";", "");
 
         for (const auto& tk : toks)
         {
             juce::StringArray f;
             f.addTokens (tk, ",", "");
-            if (f.size() == 4)
+
+            if (f.size() == 5)
+            {
+                const int r = f[0].getIntValue(), src = f[1].getIntValue(), target = f[2].getIntValue();
+
+                if (r >= 0 && r < kf::kMaxRoutes && src >= 0 && src < kf::kSources && info (target) != nullptr)
+                {
+                    auto& rt = store.routes[r];
+                    const float amount = f[4].getFloatValue();
+                    rt.target.store (-1);
+                    rt.src.store (src);
+                    rt.mode.store (f[3].getIntValue());
+                    rt.amount.store (amount);
+                    store.v[(size_t) kf::routeAmtIdx (r)].store (kf::toNorm (kf::kRouteInfo, amount));
+                    rt.target.store (target);
+                }
+            }
+            else if (f.size() == 4)   // patches from before 3.2
             {
                 const int src = f[0].getIntValue(), target = f[1].getIntValue();
                 if (src >= 0 && src < kf::kSources && info (target) != nullptr)
@@ -738,24 +1297,90 @@ void KickForgeAudioProcessor::fromTree (const juce::ValueTree& t)
 
     for (int m = 0; m < kf::kMods; ++m)
     {
-        juce::StringArray pts;
-        pts.addTokens (t.getProperty ("shape" + juce::String (m)).toString(), ",", "");
-        if (pts.size() == kf::kShapeN)
-            for (int i = 0; i < kf::kShapeN; ++i)
-                store.shapes[(size_t) m][(size_t) i].store (kf::clamp01 (pts[i].getFloatValue()));
+        const auto text = t.getProperty ("pts" + juce::String (m)).toString();
+
+        if (text.isNotEmpty())
+        {
+            auto pts = kf::shapeFromString (text.toStdString());
+            if (pts.size() >= 2) setShapePts (m, pts);
+        }
+        else
+        {
+            juce::StringArray old;                     // patches from before 3.2 stored 256 table values
+            old.addTokens (t.getProperty ("shape" + juce::String (m)).toString(), ",", "");
+
+            if (old.size() == kf::kShapeN)
+            {
+                float table[kf::kShapeN];
+                for (int i = 0; i < kf::kShapeN; ++i) table[i] = kf::clamp01 (old[i].getFloatValue());
+                setShapePts (m, kf::tableToPoints (table));
+            }
+        }
     }
 
     for (int l = 0; l < kNumSlots; ++l)
     {
         const auto path = t.getProperty ("path" + juce::String (l)).toString();
-        if (path.isNotEmpty()) loadSample (l, juce::File (path));
 
-        const auto lf = t.getProperty ("lfolder" + juce::String (l)).toString();
-        layerFolder[(size_t) l] = lf.isNotEmpty() ? juce::File (lf) : juce::File();
+        if (path.isNotEmpty())
+        {
+            if (keepSamples[(size_t) l] != nullptr && keepSamples[(size_t) l]->path == path)
+            {
+                {
+                    const juce::SpinLock::ScopedLockType lock (sampleLock);
+                    samples[(size_t) l] = keepSamples[(size_t) l];
+                }
+
+                ++sampleVersion[(size_t) l];
+            }
+            else
+            {
+                loadSample (l, juce::File (path));
+            }
+        }
+
+        layerFolders[(size_t) l].clear();
+        const auto lf = t.getProperty ("lfolders" + juce::String (l)).toString();
+
+        if (lf.isNotEmpty())
+        {
+            juce::StringArray parts;
+            parts.addTokens (lf, "|", "");
+            for (const auto& p : parts) if (p.isNotEmpty()) layerFolders[(size_t) l].push_back (juce::File (p));
+        }
+        else
+        {
+            const auto one = t.getProperty ("lfolder" + juce::String (l)).toString();   // before 3.2
+            if (one.isNotEmpty()) layerFolders[(size_t) l].push_back (juce::File (one));
+        }
     }
 
     const auto a = t.getChildWithName (apvts.state.getType());
-    if (a.isValid()) apvts.replaceState (a);
+    if (a.isValid() && ! keepPerformanceControls) apvts.replaceState (a);
+
+    if (fromHost)
+    {
+        for (int i = 0; i < kAutoSlots; ++i) autoTarget[(size_t) i].store (-1);
+        std::fill (autoOf.begin(), autoOf.end(), (short) -1);
+
+        juce::StringArray toks;
+        toks.addTokens (t.getProperty ("automap").toString(), ";", "");
+
+        for (const auto& tk : toks)
+        {
+            const int eq = tk.indexOfChar ('=');
+            if (eq < 1) continue;
+
+            const int slot = tk.substring (0, eq).getIntValue(), idx = tk.substring (eq + 1).getIntValue();
+            if (slot < 0 || slot >= kAutoSlots || info (idx) == nullptr) continue;
+
+            autoTarget[(size_t) slot].store (idx);
+            autoOf[(size_t) idx] = (short) slot;
+            if (autoParams[(size_t) slot] != nullptr) autoParams[(size_t) slot]->syncSilently (getN (idx));
+        }
+
+        updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withParameterInfoChanged (true));
+    }
 
     ++store.version;
 }
@@ -852,7 +1477,7 @@ bool KickForgeAudioProcessor::loadFxChain (int scope, const juce::File& file)
 
 void KickForgeAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = toTree().createXml())
+    if (auto xml = toTree (true).createXml())
         copyXmlToBinary (*xml, destData);
 }
 
@@ -861,7 +1486,7 @@ void KickForgeAudioProcessor::setStateInformation (const void* data, int sizeInB
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
         const auto tree = juce::ValueTree::fromXml (*xml);
-        if (tree.isValid() && tree.hasType ("KF3")) fromTree (tree);
+        if (tree.isValid() && tree.hasType ("KF3")) fromTree (tree, true);
     }
 }
 
@@ -903,6 +1528,7 @@ juce::uint64 KickForgeAudioProcessor::computeHash() const
     mix ((juce::uint32) store.version.load());
     mixF (outP->load());
     for (auto* m : macroP) mixF (m->load());
+    mix ((juce::uint32) autoVersion.load());
     for (const auto& v : sampleVersion) mix ((juce::uint32) v.load());
     for (const auto& v : rackVer) mix ((juce::uint32) v.load());
     return h;

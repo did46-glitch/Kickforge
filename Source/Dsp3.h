@@ -2,6 +2,7 @@
 
 #include "Dsp2.h"
 #include <atomic>
+#include <memory>
 #include <string>
 
 // v3.1 DSP: FDN reverb with several algorithms, OTT-style multiband, zero-latency convolver, WSOLA time stretch.
@@ -177,6 +178,7 @@ struct OttParams
 {
     float depth = 1.0f, time = 0.5f, up = 1.0f, down = 1.0f, inDb = 0.0f, outDb = 0.0f;
     float gLow = 0.0f, gMid = 0.0f, gHigh = 0.0f, f1 = 120.0f, f2 = 2500.0f, mix = 1.0f;
+    float downThr = -20.0f, upThr = -34.0f, downRatio = 5.0f, upRatio = 3.0f, attackMs = 3.0f, releaseMs = 80.0f;
 };
 
 // Three bands, each pulled towards a window: loud parts down, quiet parts up
@@ -191,20 +193,24 @@ public:
         for (int b = 0; b < 3; ++b) { env[b] = 0.0f; gdb[b] = 0.0f; }
     }
 
+    // meter[0..2] = gain applied per band (dB), meter[3] = loudest band level (dB)
     void process (float* l, float* r, int n, const OttParams& p, std::atomic<float>* meter)
     {
         const float f2 = std::max (p.f2, p.f1 * 1.5f);
         for (auto& c : ch) { c.s1.set (p.f1, sr); c.s2.set (f2, sr); c.ap.set (f2, sr); }
 
-        const float tm = clampf (p.time, 0.0f, 1.0f);
-        const float aE = onePoleCoef (sr, 0.3f + 12.0f * tm), rE = onePoleCoef (sr, 10.0f + 260.0f * tm);
-        const float aG = onePoleCoef (sr, 1.0f + 8.0f * tm), rG = onePoleCoef (sr, 15.0f + 120.0f * tm);
+        const float tmul = 0.25f * std::pow (16.0f, clampf (p.time, 0.0f, 1.0f));
+        const float atk = std::max (0.05f, p.attackMs) * tmul, rel = std::max (5.0f, p.releaseMs) * tmul;
+        const float aE = onePoleCoef (sr, std::max (0.05f, atk * 0.25f)), rE = onePoleCoef (sr, rel * 0.5f);
+        const float aG = onePoleCoef (sr, atk), rG = onePoleCoef (sr, rel);
         const float inG = dbToGain (p.inDb), outG = dbToGain (p.outDb);
         const float bandG[3] = { dbToGain (p.gLow), dbToGain (p.gMid), dbToGain (p.gHigh) };
         const float bandDb[3] = { p.gLow, p.gMid, p.gHigh };
         const float dn = clampf (p.depth * p.down, 0.0f, 1.0f), up = clampf (p.depth * p.up, 0.0f, 1.0f);
         const float mix = clampf (p.mix, 0.0f, 1.0f);
-        constexpr float downThr = -20.0f, upThr = -34.0f, downSlope = 0.8f, upSlope = 0.67f;
+        const float downSlope = 1.0f - 1.0f / std::max (1.0f, p.downRatio), upSlope = 1.0f - 1.0f / std::max (1.0f, p.upRatio);
+        const float downThr = p.downThr, upThr = std::min (p.upThr, p.downThr);
+        float loud = -120.0f;
 
         for (int i = 0; i < n; ++i)
         {
@@ -227,6 +233,7 @@ public:
                 const float lvl = std::max (std::fabs (band[b][0]), std::fabs (band[b][1]));
                 env[b] += (lvl > env[b] ? aE : rE) * (lvl - env[b]);
                 const float ldb = gainToDb (env[b]);
+                loud = std::max (loud, ldb);
 
                 float target = 0.0f;
                 if (ldb > downThr) target = -(ldb - downThr) * downSlope * dn;
@@ -242,6 +249,8 @@ public:
             l[i] = (dry[0] * (1.0f - mix) + wet[0] * mix) * outG;
             r[i] = (dry[1] * (1.0f - mix) + wet[1] * mix) * outG;
         }
+
+        if (meter != nullptr) meter[3].store (loud, std::memory_order_relaxed);
     }
 
 private:
@@ -318,6 +327,52 @@ struct IRData
     double sr = 44100.0;
     std::string name;
 };
+
+struct IrEdit { float startMs = 0.0f, endMs = 0.0f, stretch = 1.0f, fadeMs = 0.0f; bool reverse = false; };
+
+// Cut, stretch, fade, reverse and level-match an impulse response (done on the message thread)
+inline std::shared_ptr<IRData> processIR (const IRData& in, double outSr, const IrEdit& e)
+{
+    auto out = std::make_shared<IRData>();
+    out->sr = outSr;
+    out->name = in.name;
+    const int len = (int) std::min (in.l.size(), in.r.size());
+    if (len < 4) { out->l.assign (2, 0.0f); out->r.assign (2, 0.0f); return out; }
+
+    const double s0 = std::min ((double) len - 3.0, (double) e.startMs * 0.001 * in.sr);
+    const double s1 = std::max (s0 + 2.0, (double) len - (double) e.endMs * 0.001 * in.sr);
+    const double ratio = (in.sr / outSr) / std::max (0.25, (double) e.stretch);
+    const int outLen = std::max (4, std::min ((int) ((s1 - s0) / ratio), (int) (2.5 * outSr)));
+    out->l.resize ((size_t) outLen);
+    out->r.resize ((size_t) outLen);
+
+    for (int i = 0; i < outLen; ++i)
+    {
+        const double pos = s0 + (double) i * ratio;
+        const int i0 = std::min ((int) pos, len - 1), i1 = std::min (i0 + 1, len - 1);
+        const float f = (float) (pos - (double) i0);
+        out->l[(size_t) i] = in.l[(size_t) i0] + f * (in.l[(size_t) i1] - in.l[(size_t) i0]);
+        out->r[(size_t) i] = in.r[(size_t) i0] + f * (in.r[(size_t) i1] - in.r[(size_t) i0]);
+    }
+
+    const int fadeIn = e.startMs > 0.5f ? std::min (outLen / 2, (int) (0.002 * outSr)) : 0;
+    const int fadeOut = std::min (outLen / 2, std::max ((int) (0.001 * outSr), (int) ((double) e.fadeMs * 0.001 * outSr)));
+    for (int i = 0; i < fadeIn; ++i) { const float g = (float) i / (float) fadeIn; out->l[(size_t) i] *= g; out->r[(size_t) i] *= g; }
+    for (int i = 0; i < fadeOut; ++i)
+    {
+        const float g = 0.5f + 0.5f * std::cos (kPi * (float) i / (float) fadeOut);
+        out->l[(size_t) (outLen - fadeOut + i)] *= g;
+        out->r[(size_t) (outLen - fadeOut + i)] *= g;
+    }
+
+    if (e.reverse) { std::reverse (out->l.begin(), out->l.end()); std::reverse (out->r.begin(), out->r.end()); }
+
+    double energy = 0.0;
+    for (int i = 0; i < outLen; ++i) energy += (double) out->l[(size_t) i] * out->l[(size_t) i] + (double) out->r[(size_t) i] * out->r[(size_t) i];
+    const float gain = (float) std::min (200.0, 1.0 / std::sqrt (std::max (1.0e-12, 0.5 * energy)));
+    for (int i = 0; i < outLen; ++i) { out->l[(size_t) i] *= gain; out->r[(size_t) i] *= gain; }
+    return out;
+}
 
 // Zero latency: the first 512 taps run directly, the rest in 512-sample FFT partitions.
 class Convolver
@@ -458,7 +513,19 @@ private:
 class Wsola
 {
 public:
-    static constexpr int G = 2048, H = G / 2, RING = 16384, SEARCH = 576, CORR = 512;
+    static constexpr int RING = 32768;
+
+    // memory is reserved here so that start() never allocates on the audio thread
+    void prepare() { if (outL.empty()) { outL.assign (RING, 0.0f); outR.assign (RING, 0.0f); } }
+
+    // grain size and search range in milliseconds (measured at the source sample rate)
+    void configure (double srcSr, float grainMs, float searchMs)
+    {
+        G = std::max (256, std::min (8192, ((int) ((double) grainMs * 0.001 * srcSr) / 2) * 2));
+        H = G / 2;
+        SEARCH = std::max (16, std::min (2048, (int) ((double) searchMs * 0.001 * srcSr)));
+        CORR = std::min (512, H);
+    }
 
     void start (const float* l, const float* r, int len, double lo_, double hi_)
     {
@@ -470,20 +537,10 @@ public:
         finalUntil = 0;
         endIndex = -1;
         stretch = 1.0f;
-
-        if (outL.empty()) { outL.assign (RING, 0.0f); outR.assign (RING, 0.0f); }
+        prepare();
         std::fill (outL.begin(), outL.end(), 0.0f);
         std::fill (outR.begin(), outR.end(), 0.0f);
-
-        if (win.empty())
-        {
-            win.resize ((size_t) G);
-            for (int i = 0; i < G; ++i) { const float s = std::sin (kPi * ((float) i + 0.5f) / (float) G); win[(size_t) i] = s * s; }
-        }
     }
-
-    // memory is reserved here so that start() never allocates on the audio thread
-    void prepare() { if (outL.empty()) { outL.assign (RING, 0.0f); outR.assign (RING, 0.0f); } }
 
     void setStretch (float s) { stretch = clampf (s, 0.25f, 8.0f); }
     long long endAt() const { return endIndex; }
@@ -557,7 +614,8 @@ private:
 
         for (int i = 0; i < G; ++i)
         {
-            const float wv = (grains == 0 && i < H) ? 1.0f : win[(size_t) i];
+            const float sw = std::sin (kPi * ((float) i + 0.5f) / (float) G);
+            const float wv = (grains == 0 && i < H) ? 1.0f : sw * sw;
             const size_t o = (size_t) ((syn + i) & (RING - 1));
             if (i < H && grains > 0) { outL[o] += wv * srcAt (0, startPos + i); outR[o] += wv * srcAt (1, startPos + i); }
             else { outL[o] = wv * srcAt (0, startPos + i); outR[o] = wv * srcAt (1, startPos + i); }
@@ -573,11 +631,11 @@ private:
     }
 
     const float *srcL = nullptr, *srcR = nullptr;
-    int srcLen = 0, lastStart = 0;
+    int srcLen = 0, lastStart = 0, G = 2048, H = 1024, SEARCH = 576, CORR = 512;
     long long grains = 0, finalUntil = 0, endIndex = -1;
     double anaPos = 0.0, lo = 0.0, hi = 0.0;
     float stretch = 1.0f;
-    std::vector<float> outL, outR, win;
+    std::vector<float> outL, outR;
 };
 
 } // namespace kf

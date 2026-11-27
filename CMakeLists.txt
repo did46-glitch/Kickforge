@@ -5,7 +5,7 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 endif()
 
-project(KickForge VERSION 0.3.1)
+project(KickForge VERSION 0.3.2)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,7 @@ juce_add_plugin(KickForge
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE Kfrg
     PLUGIN_CODE Kfg1
@@ -55,6 +55,7 @@ target_sources(KickForge PRIVATE
     Source/FxPanels.h
     Source/LayerPanels.h
     Source/ModPanel.h
+    Source/MatrixPanel.h
     Source/Viz.h)
 
 target_compile_definitions(KickForge PUBLIC

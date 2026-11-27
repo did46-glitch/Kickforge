@@ -10,6 +10,9 @@
 constexpr int kNumSlots = kf::kLayers;   // kick layers
 constexpr int kNumScopes = kf::kScopes;  // 6 layers + master
 constexpr int kSpecPts = 200;
+constexpr int kAutoSlots = 64;       // generic host-automation slots that can be pointed at any knob
+
+class AutoSlotParam;
 
 struct KickSample
 {
@@ -54,7 +57,8 @@ struct RandOpts
 
 class Engine;
 
-class KickForgeAudioProcessor : public juce::AudioProcessor
+class KickForgeAudioProcessor : public juce::AudioProcessor,
+                                private juce::Timer
 {
 public:
     KickForgeAudioProcessor();
@@ -85,7 +89,7 @@ public:
 
     //== parameters (everything lives in the store as normalised values)
     float getN (int idx) const { return store.v[(size_t) idx].load (std::memory_order_relaxed); }
-    void setN (int idx, float n) { store.v[(size_t) idx].store (kf::clamp01 (n), std::memory_order_relaxed); ++store.version; }
+    void setN (int idx, float n);
     const kf::PInfo* info (int idx) const { return kf::infoOf (store, idx); }
     float getReal (int idx) const;
     void setReal (int idx, float real);
@@ -102,9 +106,17 @@ public:
 
     void setMainFolder (const juce::File& folder);
     juce::File getMainFolder() const { return mainFolder; }
-    void setLayerFolder (int slot, const juce::File& folder) { layerFolder[(size_t) slot] = folder; }
-    juce::File getLayerFolder (int slot) const { return layerFolder[(size_t) slot]; }
+    void setLayerFolder (int slot, const juce::File& folder);
+    juce::File getLayerFolder (int slot) const { return layerFolders[(size_t) slot].empty() ? juce::File() : layerFolders[(size_t) slot].front(); }
+    const std::vector<juce::File>& getLayerFolders (int slot) const { return layerFolders[(size_t) slot]; }
+    void addLayerFolder (int slot, const juce::File& folder);
+    void removeLayerFolder (int slot, int index);
+    void clearLayerFolders (int slot) { layerFolders[(size_t) slot].clear(); ++store.version; }
+    bool loadRandomFrom (int slot, const juce::File& folder);
+    void requestRandomise (int what) { randFlags.fetch_or (1 << what); }   // 0 all, 1 full random, 2.. layer dice
+    void handleRandomiseRequests();
     void randomiseLayer (int slot, bool useLayerFolder);
+    void randomiseRack (int scope);
     void randomiseAll (bool useLayerFolders);
     RandOpts randOpts;
 
@@ -123,20 +135,49 @@ public:
     void collectGarbage();
     bool loadIR (int scope, int slotId, const juce::File& file);
     juce::String getIRName (int scope, int slotId) const;
+    std::shared_ptr<const kf::IRData> getIR (int scope, int slotId) const;
+    void updateIrEdits();   // re-cuts the impulse response when its edit knobs moved (message thread)
 
     //== modulation
     int addRoute (int src, int target, int mode, float amount);
     void removeRoute (int r);
+    bool retargetRoute (int r, int newSrc, int newTarget);
     std::vector<int> routesForTarget (int target) const;
     std::vector<int> routesForSource (int src) const;
     int firstFreeModulator() const;
-    void setShapePoint (int m, int i, float v) { store.shapes[(size_t) m][(size_t) i].store (kf::clamp01 (v)); ++store.version; }
-    float getShapePoint (int m, int i) const { return store.shapes[(size_t) m][(size_t) i].load (std::memory_order_relaxed); }
-    void shapePreset (int m, int preset) { store.setShapePreset (m, preset, (unsigned) juce::Random::getSystemRandom().nextInt()); }
+    std::vector<kf::ShapePt> getShapePts (int m) const;
+    void setShapePts (int m, std::vector<kf::ShapePt> pts);
+    void shapePreset (int m, int preset);
     void smoothShape (int m);
+    void copyShape (int m);
+    bool pasteShape (int m);
+    bool hasShapeClip() const;
+
+    //== host automation: 64 generic slots, each can be pointed at any knob
+    int getAutoSlotTarget (int slot) const { return autoTarget[(size_t) slot].load(); }
+    int findAutoSlot (int paramIdx) const;
+    juce::String getAutoSlotName (int slot) const;
+    void assignAutoSlot (int slot, int paramIdx);
+    void clearAutoSlot (int slot);
+    void autoSlotMoved (int slot, float value);   // called when the host moves a slot
+    void beginGesture (int paramIdx);
+    void endGesture (int paramIdx);
+
+    //== undo / redo of the whole patch (snapshots taken when an edit has settled)
+    void undoTick (bool userBusy);
+    bool undo();
+    bool redo();
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool canRedo() const { return ! redoStack.empty(); }
+
+    //== settings that belong to the user, not to a patch
+    int getTheme() const { return theme; }
+    void setTheme (int t);
+    void setPresetBase (const juce::File& dir);
+    juce::File getPresetBase() const;
 
     //== init and presets
-    void initPatch();
+    void initPatch (bool keepPerformanceControls = false);
     void initLayer (int layer);
     juce::File presetRoot (bool fxChains) const;
     std::vector<juce::File> listPresets (bool fxChains) const;
@@ -166,8 +207,14 @@ private:
     bool renderOffline (Engine& e, double sr, double maxSeconds, juce::AudioBuffer<float>& sum,
                         std::array<juce::AudioBuffer<float>, kNumSlots>* layers);
     juce::uint64 computeHash() const;
-    juce::ValueTree toTree();
-    void fromTree (const juce::ValueTree& t);
+    juce::ValueTree toTree (bool forHost = false);
+    void fromTree (const juce::ValueTree& t, bool fromHost = false, bool keepPerformanceControls = false);
+    void applySnapshot (const juce::String& xml);
+    void undoCapture();
+    void loadSettings();
+    void timerCallback() override;
+    void applyIrEdit (int scope, int slotId);
+    friend class AutoSlotParam;
     void rebuildLive (int scope);
     int findFreeSlot (int scope) const;
     void defaultAllParams();
@@ -187,7 +234,7 @@ private:
     mutable juce::SpinLock sampleLock;
     std::array<std::atomic<int>, kNumSlots> sampleVersion;
 
-    std::array<std::atomic<float>*, 4> macroP {};
+    std::array<std::atomic<float>*, kf::kMacros> macroP {};
     std::atomic<float>* outP = nullptr;
     std::array<std::atomic<float>, kNumSlots + 1> levels;
     std::array<std::atomic<float>, kNumSlots> progress;
@@ -197,7 +244,32 @@ private:
 
     juce::AudioFormatManager formatManager;
     juce::File mainFolder;
-    std::array<juce::File, kNumSlots> layerFolder;
+    std::array<std::vector<juce::File>, kNumSlots> layerFolders;
+
+    std::array<std::vector<kf::ShapePt>, kf::kMods> shapePts;
+    mutable juce::CriticalSection shapeLock;
+
+    struct IrApplied { float v[5] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f }; };
+    std::array<std::array<std::shared_ptr<const kf::IRData>, kf::kMaxSlots>, kNumScopes> irRaw;
+    std::array<std::array<IrApplied, kf::kMaxSlots>, kNumScopes> irApplied;
+
+    std::array<AutoSlotParam*, kAutoSlots> autoParams {};
+    std::array<std::atomic<int>, kAutoSlots> autoTarget;
+    std::vector<short> autoOf;
+    juce::String autoLabel[kAutoSlots];
+    mutable juce::SpinLock autoLock;
+
+    std::atomic<int> randFlags { 0 };
+    std::atomic<int> autoVersion { 0 };
+    std::array<juce::RangedAudioParameter*, kf::kMacros> macroParam {};
+    std::unique_ptr<juce::PropertiesFile> settings;
+    int theme = 0;
+
+    std::vector<juce::String> undoStack, redoStack;
+    juce::String undoCurrent;
+    int undoSeenVersion = -1;
+    bool undoDirty = false;
+    double undoChangeMs = 0.0;
     juce::Random random;
     juce::String patchName { "Init" };
     double currentSampleRate = 44100.0;

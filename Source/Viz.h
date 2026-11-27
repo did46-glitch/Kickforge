@@ -105,7 +105,7 @@ private:
         for (double t = 0.0; t <= windowSec; t += step)
         {
             const float x = a.getX() + (float) (t / windowSec) * a.getWidth();
-            g.setColour (juce::Colours::white.withAlpha (0.05f));
+            g.setColour (ink.withAlpha (0.05f));
             g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
             g.setColour (textLo);
             g.drawText (juce::String (juce::roundToInt (t * 1000.0)) + " ms", (int) x + 3, (int) a.getBottom() - 14, 56, 12,
@@ -157,7 +157,7 @@ private:
         const float scale = pv.drawPeak > 0.001f ? std::min (1.0f / pv.drawPeak, 8.0f) : 1.0f;
 
         drawTimeGrid (g, a, (double) shown / pv.sr);
-        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.setColour (ink.withAlpha (0.10f));
         g.drawHorizontalLine ((int) a.getCentreY(), a.getX(), a.getRight());
 
         for (int i = 0; i < kNumSlots; ++i)
@@ -183,7 +183,7 @@ private:
         for (int l = 0; l < lanes; ++l)
         {
             const auto r = juce::Rectangle<float> (a.getX(), a.getY() + (float) l * laneH, a.getWidth(), laneH).reduced (0.0f, 1.5f);
-            g.setColour (juce::Colours::white.withAlpha (0.03f));
+            g.setColour (ink.withAlpha (0.03f));
             g.fillRoundedRectangle (r, 4.0f);
 
             const bool isSum = (l == lanes - 1);
@@ -211,7 +211,7 @@ private:
         for (float f : freqs)
         {
             const float x = a.getX() + std::log10 (f / 20.0f) / 3.0f * a.getWidth();
-            g.setColour (juce::Colours::white.withAlpha (0.05f));
+            g.setColour (ink.withAlpha (0.05f));
             g.drawVerticalLine ((int) x, a.getY(), a.getBottom());
             g.setColour (textLo);
             g.drawText (f >= 1000.0f ? juce::String (f / 1000.0f, 0) + "k" : juce::String ((int) f),
@@ -222,7 +222,7 @@ private:
 
         for (int db = -80; db <= 0; db += 20)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.05f));
+            g.setColour (ink.withAlpha (0.05f));
             g.drawHorizontalLine ((int) yOf ((float) db), a.getX(), a.getRight());
             g.setColour (textLo);
             g.drawText (juce::String (db), (int) a.getX() + 2, (int) yOf ((float) db) - 12, 30, 12, juce::Justification::left);

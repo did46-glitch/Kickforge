@@ -55,7 +55,7 @@ public:
         const float half = std::min (b.getWidth(), b.getHeight()) * 0.5f - 6.0f;
         const auto c = b.getCentre();
 
-        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.setColour (ink.withAlpha (0.07f));
         g.drawHorizontalLine ((int) c.y, b.getX(), b.getRight());
         g.drawVerticalLine ((int) c.x, b.getY(), b.getBottom());
 
@@ -80,7 +80,7 @@ private:
 };
 
 //==============================================================================
-// Pro-Q style EQ: drag the nodes, mouse wheel = Q, double-click empty space adds a band,
+// Pro-Q style EQ: drag the nodes, mouse wheel = Q (cuts: slope), double-click empty space adds a band,
 // right-click a node for type / stereo-mid-side. Kick spectrum is drawn behind.
 class EqDisplay : public juce::Component
 {
@@ -101,15 +101,16 @@ public:
         g.setFont (10.0f);
         for (float f : freqs)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.05f));
+            g.setColour (ink.withAlpha (0.05f));
             g.drawVerticalLine ((int) xOf (f), area.getY(), area.getBottom());
             g.setColour (textLo);
             g.drawText (f >= 1000.0f ? juce::String ((int) (f / 1000.0f)) + "k" : juce::String ((int) f), (int) xOf (f) + 2, (int) area.getBottom() - 11, 30, 10, juce::Justification::left);
         }
 
-        for (int db = -12; db <= 12; db += 6)
+        const int dbStep = rangeDb > 20.0f ? 10 : 6;
+        for (int db = -((int) (rangeDb / (float) dbStep)) * dbStep; db <= (int) rangeDb; db += dbStep)
         {
-            g.setColour (juce::Colours::white.withAlpha (db == 0 ? 0.12f : 0.05f));
+            g.setColour (ink.withAlpha (db == 0 ? 0.12f : 0.05f));
             g.drawHorizontalLine ((int) yOf ((float) db), area.getX(), area.getRight());
             g.setColour (textLo);
             g.drawText (juce::String (db), (int) area.getX() + 2, (int) yOf ((float) db) - 10, 24, 10, juce::Justification::left);
@@ -138,7 +139,7 @@ public:
         for (int x = 0; x <= (int) area.getWidth(); x += 2)
         {
             const float f = 20.0f * std::pow (1000.0f, (float) x / area.getWidth());
-            const float y = yOf (juce::jlimit (-18.0f, 18.0f, kf::EqPro::responseDb (eq, f, 44100.0)));
+            const float y = yOf (juce::jlimit (-rangeDb, rangeDb, kf::EqPro::responseDb (eq, f, 44100.0)));
             if (x == 0) curve.startNewSubPath (area.getX(), y); else curve.lineTo (area.getX() + (float) x, y);
         }
 
@@ -160,7 +161,26 @@ public:
             g.setFont (juce::Font (9.5f, juce::Font::bold));
             g.drawText (id < 4 ? juce::String (id + 1) : (id == 4 ? "L" : "H"), (int) (pt.x - r), (int) (pt.y - r), (int) (r * 2.0f), (int) (r * 2.0f), juce::Justification::centred);
         }
+
+        const int show = drag >= 0 ? drag : hover;
+        if (show >= 0)
+        {
+            const juce::Rectangle<float> box (area.getX() + 6.0f, area.getY() + 4.0f, std::min (330.0f, area.getWidth() - 12.0f), 18.0f);
+            g.setColour (bg.withAlpha (0.82f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (textHi);
+            g.setFont (juce::Font (11.5f, juce::Font::bold));
+            g.drawText (describeNode (show), box.toNearestInt().reduced (6, 0), juce::Justification::centredLeft);
+        }
     }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int h = hit (e.position);
+        if (h != hover) { hover = h; repaint(); }
+    }
+
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -174,6 +194,10 @@ public:
             if (e.mods.isPopupMenu() && drag < 4) { showBandMenu (drag); drag = -1; }
             repaint();
         }
+        else if (e.mods.isPopupMenu())
+        {
+            showRangeMenu();
+        }
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -186,15 +210,15 @@ public:
         {
             const int base = 4 + drag * 5;
             setP (base + 1, f);
-            if ((int) std::lround (getP (base)) != 3) setP (base + 2, juce::jlimit (-18.0f, 18.0f, yToDb (e.position.y)));
+            if ((int) std::lround (getP (base)) != 3) setP (base + 2, juce::jlimit (-30.0f, 30.0f, yToDb (e.position.y)));
         }
-        else if (drag == 4) setP (0, juce::jlimit (20.0f, 500.0f, f));
-        else setP (2, juce::jlimit (2000.0f, 20000.0f, f));
+        else if (drag == 4) setP (0, juce::jlimit (20.0f, std::max (20.0f, getP (2) * 0.98f), f));
+        else setP (2, juce::jlimit (std::min (20000.0f, getP (0) * 1.02f), 20000.0f, f));
 
         repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override { drag = -1; }
+    void mouseUp (const juce::MouseEvent&) override { drag = -1; repaint(); }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
@@ -210,7 +234,7 @@ public:
                 const int base = 4 + b * 5;
                 setP (base, 0.0f);
                 setP (base + 1, juce::jlimit (20.0f, 20000.0f, fOf (e.position.x)));
-                setP (base + 2, juce::jlimit (-18.0f, 18.0f, yToDb (e.position.y)));
+                setP (base + 2, juce::jlimit (-30.0f, 30.0f, yToDb (e.position.y)));
                 selected = b;
                 if (onSelect) onSelect (b);
                 break;
@@ -226,13 +250,13 @@ public:
         if (h >= 0 && h < 4)
         {
             const int k = 4 + h * 5 + 3;
-            setP (k, juce::jlimit (0.3f, 8.0f, getP (k) * std::exp (w.deltaY * 1.5f)));
+            setP (k, juce::jlimit (0.1f, 40.0f, getP (k) * std::exp (w.deltaY * 1.5f)));
             repaint();
         }
         else if (h >= 4)
         {
             const int k = h == 4 ? 1 : 3;
-            setP (k, (float) juce::jlimit (0, 2, (int) std::lround (getP (k)) + (w.deltaY > 0 ? 1 : -1)));
+            setP (k, (float) juce::jlimit (0, 4, (int) std::lround (getP (k)) + (w.deltaY > 0 ? 1 : -1)));   // filter slope 12..96 dB per octave
             repaint();
         }
     }
@@ -256,8 +280,36 @@ private:
 
     float xOf (float f) const { return area.getX() + std::log10 (f / 20.0f) / 3.0f * area.getWidth(); }
     float fOf (float x) const { return 20.0f * std::pow (1000.0f, (x - area.getX()) / std::max (1.0f, area.getWidth())); }
-    float yOf (float db) const { return area.getCentreY() - db / 18.0f * (area.getHeight() * 0.5f); }
-    float yToDb (float y) const { return -(y - area.getCentreY()) / (area.getHeight() * 0.5f) * 18.0f; }
+    float yOf (float db) const { return area.getCentreY() - db / rangeDb * (area.getHeight() * 0.5f); }
+    float yToDb (float y) const { return -(y - area.getCentreY()) / (area.getHeight() * 0.5f) * rangeDb; }
+
+    juce::String describeNode (int id) const
+    {
+        auto hz = [] (float f) { return f >= 1000.0f ? juce::String (f / 1000.0f, 2) + " kHz" : juce::String (f, 1) + " Hz"; };
+
+        if (id == 4) return "Low cut  " + hz (getP (0)) + "   " + hzToNote (getP (0));
+        if (id == 5) return "High cut  " + hz (getP (2)) + "   " + hzToNote (getP (2));
+
+        const int base = 4 + id * 5;
+        return "Band " + juce::String (id + 1) + "  " + hz (getP (base + 1)) + "  " + hzToNote (getP (base + 1))
+               + "   " + juce::String (getP (base + 2), 1) + " dB   Q " + juce::String (getP (base + 3), 2);
+    }
+
+    void showRangeMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem (12, "Display range +/- 12 dB", true, rangeDb == 12.0f);
+        m.addItem (18, "Display range +/- 18 dB", true, rangeDb == 18.0f);
+        m.addItem (30, "Display range +/- 30 dB", true, rangeDb == 30.0f);
+
+        juce::Component::SafePointer<EqDisplay> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safe] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            safe->rangeDb = (float) r;
+            safe->repaint();
+        });
+    }
 
     juce::Point<float> nodePos (int id) const
     {
@@ -302,7 +354,8 @@ private:
     }
 
     KickForgeAudioProcessor& proc;
-    int scope, slot, drag = -1;
+    int scope, slot, drag = -1, hover = -1;
+    float rangeDb = 18.0f;
     juce::Colour accent;
     juce::Rectangle<float> area;
 };
@@ -327,7 +380,7 @@ public:
         static const char* names[3] = { "Low", "Mid", "High" };
 
         const float mid = area.getCentreY(), half = area.getHeight() * 0.5f - 6.0f;
-        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.setColour (ink.withAlpha (0.10f));
         g.drawHorizontalLine ((int) mid, area.getX(), area.getRight());
 
         for (int bd = 0; bd < 3; ++bd)
@@ -386,10 +439,10 @@ private:
     juce::Rectangle<float> area;
 };
 
-class IrLoader : public juce::Component
+class IrLoader : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    IrLoader (KickForgeAudioProcessor& p, int s, int sl, juce::Colour accent) : proc (p), scope (s), slot (sl)
+    IrLoader (KickForgeAudioProcessor& p, int s, int sl, juce::Colour acc) : proc (p), scope (s), slot (sl), accent (acc)
     {
         btn.setButtonText ("Load impulse response...");
         btn.setColour (juce::TextButton::buttonOnColourId, accent);
@@ -408,6 +461,7 @@ public:
 
         name.setFont (juce::Font (11.0f, juce::Font::plain));
         name.setColour (juce::Label::textColourId, textLo);
+        name.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (name);
         refresh();
     }
@@ -415,26 +469,104 @@ public:
     void refresh()
     {
         const auto n = proc.getIRName (scope, slot);
-        name.setText (n.isEmpty() ? juce::String ("No impulse response loaded") : n, juce::dontSendNotification);
+        name.setText (n.isEmpty() ? juce::String ("No impulse response loaded (drop a file anywhere on this panel)") : n, juce::dontSendNotification);
+        repaint();
+    }
+
+    static bool isAudioFile (const juce::String& path)
+    {
+        const auto e = juce::File (path).getFileExtension().toLowerCase();
+        return e == ".wav" || e == ".aif" || e == ".aiff" || e == ".flac";
+    }
+
+    bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() > 0 && isAudioFile (f[0]); }
+    void fileDragEnter (const juce::StringArray&, int, int) override { over = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { over = false; repaint(); }
+
+    void filesDropped (const juce::StringArray& f, int, int) override
+    {
+        over = false;
+        if (f.size() > 0) loadFile (juce::File (f[0]));
+        repaint();
+    }
+
+    bool loadFile (const juce::File& f)
+    {
+        const bool ok = proc.loadIR (scope, slot, f);
+        refresh();
+        return ok;
+    }
+
+    // the picture shows the impulse response after the edit knobs (start, end, stretch, fade, reverse)
+    void paint (juce::Graphics& g) override
+    {
+        const auto b = waveArea.toFloat();
+        g.setColour (panel.darker (0.25f));
+        g.fillRoundedRectangle (b, 5.0f);
+
+        if (over)
+        {
+            g.setColour (accent);
+            g.drawRoundedRectangle (b, 5.0f, 2.0f);
+        }
+
+        const auto ir = proc.getIR (scope, slot);
+
+        if (ir == nullptr || ir->l.size() < 2)
+        {
+            g.setColour (textLo);
+            g.setFont (11.0f);
+            g.drawText ("Drop an impulse response here", waveArea, juce::Justification::centred);
+            return;
+        }
+
+        const int w = std::max (1, (int) b.getWidth() - 4), n = (int) ir->l.size();
+        const float mid = b.getCentreY(), amp = b.getHeight() * 0.5f - 3.0f;
+        float peak = 1.0e-6f;
+        for (int i = 0; i < n; ++i) peak = std::max (peak, std::max (std::fabs (ir->l[(size_t) i]), std::fabs (ir->r[(size_t) i])));
+
+        g.setColour (accent.withAlpha (0.9f));
+        for (int x = 0; x < w; ++x)
+        {
+            const int a0 = (int) ((double) x / w * n), a1 = std::max (a0 + 1, (int) ((double) (x + 1) / w * n));
+            float hi = 0.0f, lo = 0.0f;
+
+            for (int i = a0; i < std::min (a1, n); ++i)
+            {
+                const float v = 0.5f * (ir->l[(size_t) i] + ir->r[(size_t) i]);
+                hi = std::max (hi, v);
+                lo = std::min (lo, v);
+            }
+
+            g.drawVerticalLine ((int) b.getX() + 2 + x, mid - hi / peak * amp, mid - lo / peak * amp + 1.0f);
+        }
+
+        g.setColour (textLo);
+        g.setFont (10.0f);
+        g.drawText (juce::String ((double) n / ir->sr, 2) + " s", waveArea.reduced (6, 2), juce::Justification::topRight);
     }
 
     void resized() override
     {
         auto r = getLocalBounds();
         btn.setBounds (r.removeFromTop (26));
-        name.setBounds (r);
+        name.setBounds (r.removeFromTop (16));
+        waveArea = r.reduced (0, 2);
     }
 
 private:
     KickForgeAudioProcessor& proc;
     int scope, slot;
+    juce::Colour accent;
+    bool over = false;
     juce::TextButton btn;
     juce::Label name;
+    juce::Rectangle<int> waveArea;
     std::shared_ptr<juce::FileChooser> chooser;
 };
 
 //==============================================================================
-class FxPanel : public juce::Component, public Tickable
+class FxPanel : public juce::Component, public Tickable, public juce::FileDragAndDropTarget
 {
 public:
     FxPanel (KickForgeAudioProcessor& p, int scopeIdx, int slotId, int type, juce::Colour accent)
@@ -455,7 +587,7 @@ public:
         if (type == kf::FX_OTT)
             add (std::make_unique<OttDisplay> (proc, scope, slotId), 300, 100);
         if (type == kf::FX_CONV)
-            add (std::make_unique<IrLoader> (proc, scope, slotId, accent), 250, 44);
+            add (std::make_unique<IrLoader> (proc, scope, slotId, accent), 300, 96);
 
         for (int k = 0; k < ti.n; ++k)
         {
@@ -467,11 +599,30 @@ public:
             else if (pi.fmt == kf::F_BOOL)
                 add (std::make_unique<LabeledBox> ("", std::make_unique<PToggle> (proc, idx, pi.name, accent)), 100, 44);
             else
-                add (std::make_unique<PKnob> (proc, idx, pi.name, accent), 74, 100);
+            {
+                auto k = std::make_unique<PKnob> (proc, idx, pi.name, accent);
+                const juce::String nm (pi.name);
+                const bool freqLike = pi.fmt == kf::F_HZ && (nm.containsIgnoreCase ("freq") || nm.containsIgnoreCase ("cutoff") || nm.containsIgnoreCase ("center"));
+                if (freqLike) k->setNoteReadout (true);
+                add (std::move (k), freqLike ? 112 : 74, 100);
+            }
         }
     }
 
-    void tick() override { for (auto& it : items) if (dynamic_cast<DistCurve*> (it.c.get()) != nullptr || dynamic_cast<OttDisplay*> (it.c.get()) != nullptr) it.c->repaint(); }
+    void tick() override
+    {
+        for (auto& it : items)
+            if (dynamic_cast<DistCurve*> (it.c.get()) != nullptr || dynamic_cast<OttDisplay*> (it.c.get()) != nullptr || dynamic_cast<IrLoader*> (it.c.get()) != nullptr)
+                it.c->repaint();
+    }
+
+    // an impulse response can be dropped anywhere on a convolver panel
+    bool isInterestedInFileDrag (const juce::StringArray& f) override { return findLoader() != nullptr && f.size() > 0 && IrLoader::isAudioFile (f[0]); }
+
+    void filesDropped (const juce::StringArray& f, int, int) override
+    {
+        if (auto* l = findLoader()) if (f.size() > 0) l->loadFile (juce::File (f[0]));
+    }
 
     void resized() override
     {
@@ -494,6 +645,12 @@ public:
 private:
     struct Item { std::unique_ptr<juce::Component> c; int w, h; };
 
+    IrLoader* findLoader() const
+    {
+        for (auto& it : items) if (auto* l = dynamic_cast<IrLoader*> (it.c.get())) return l;
+        return nullptr;
+    }
+
     void add (std::unique_ptr<juce::Component> c, int w, int h)
     {
         addAndMakeVisible (*c);
@@ -513,7 +670,7 @@ public:
     EqPanel (KickForgeAudioProcessor& p, int scopeIdx, int slotId, juce::Colour accentColour)
         : proc (p), scope (scopeIdx), slot (slotId), accent (accentColour), display (p, scopeIdx, slotId, accentColour)
     {
-        title.setText (scopeLabel (scope) + "  -  EQ  (drag the nodes, wheel = Q, double-click adds a band)", juce::dontSendNotification);
+        title.setText (scopeLabel (scope) + "  -  EQ  (drag nodes, wheel = Q, double-click adds a band, right-click = range)", juce::dontSendNotification);
         title.setFont (juce::Font (14.0f, juce::Font::bold));
         title.setColour (juce::Label::textColourId, accent);
         addAndMakeVisible (title);
@@ -563,7 +720,7 @@ private:
         if (selected >= 4)
         {
             const bool low = selected == 4;
-            add (std::make_unique<PKnob> (proc, s + (low ? 0 : 2), low ? "Low cut" : "High cut", accent), 74, 100);
+            { auto k = std::make_unique<PKnob> (proc, s + (low ? 0 : 2), low ? "Low cut" : "High cut", accent); k->setNoteReadout (true); add (std::move (k), 120, 100); }
             add (std::make_unique<LabeledBox> ("Slope", std::make_unique<PCombo> (proc, s + (low ? 1 : 3))), 130, 44);
         }
         else
@@ -571,7 +728,7 @@ private:
             const int base = s + 4 + selected * 5;
             const auto col = juce::Colour (std::array<juce::uint32, 4> { 0xffff6b6b, 0xff4dd0e1, 0xffffd54f, 0xffa5d6a7 }[(size_t) juce::jlimit (0, 3, selected)]);
             add (std::make_unique<LabeledBox> ("Band " + juce::String (selected + 1) + " type", std::make_unique<PCombo> (proc, base)), 140, 44);
-            add (std::make_unique<PKnob> (proc, base + 1, "Freq", col), 74, 100);
+            { auto k = std::make_unique<PKnob> (proc, base + 1, "Freq", col); k->setNoteReadout (true); add (std::move (k), 120, 100); }
             add (std::make_unique<PKnob> (proc, base + 2, "Gain", col), 74, 100);
             add (std::make_unique<PKnob> (proc, base + 3, "Q", col), 74, 100);
             add (std::make_unique<LabeledBox> ("Stereo / Mid / Side", std::make_unique<PCombo> (proc, base + 4)), 140, 44);
@@ -590,7 +747,7 @@ private:
 };
 
 //==============================================================================
-class FxChip : public juce::Component
+class FxChip : public juce::Component, public DragHoverSwitch
 {
 public:
     int slotId, type;
@@ -599,7 +756,7 @@ public:
     std::function<void (int)> onDrag;
 
     FxChip (KickForgeAudioProcessor& p, int s, int id, int t, juce::Colour c)
-        : slotId (id), type (t), proc (p), scope (s), accent (c) {}
+        : slotId (id), type (t), proc (p), scope (s), accent (c) { onHover = [this] { if (onSelect) onSelect(); }; }
 
     void paint (juce::Graphics& g) override
     {
@@ -615,7 +772,7 @@ public:
             g.drawRoundedRectangle (b, 6.0f, 1.2f);
         }
 
-        const float cx = b.getX() + 13.0f, cy = b.getCentreY();
+        const float cx = b.getX() + (getWidth() < 96 ? 11.0f : 13.0f), cy = b.getCentreY();
 
         if (on)
         {
@@ -627,15 +784,16 @@ public:
         g.fillEllipse (cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
 
         g.setColour (selected ? textHi : (on ? textHi.withAlpha (0.85f) : textLo));
-        g.setFont (juce::Font (12.0f, juce::Font::bold));
-        g.drawText (kf::fxInfo (type).name, b.withTrimmedLeft (26.0f).toNearestInt(), juce::Justification::centredLeft);
+        const bool narrow = getWidth() < 96;
+        g.setFont (juce::Font (narrow ? 10.5f : 12.0f, juce::Font::bold));
+        g.drawText (narrow ? shortName (type) : juce::String (kf::fxInfo (type).name), b.withTrimmedLeft (narrow ? 22.0f : 26.0f).toNearestInt(), juce::Justification::centredLeft);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (e.mods.isPopupMenu()) { if (onMenu) onMenu(); return; }
 
-        if (e.position.x < 26.0f)
+        if (e.position.x < (getWidth() < 96 ? 20.0f : 26.0f))
         {
             const int idx = kf::slotIdx (scope, slotId, kf::kOnK);
             proc.setN (idx, proc.getN (idx) > 0.5f ? 0.0f : 1.0f);
@@ -648,8 +806,15 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (! e.mods.isPopupMenu() && e.position.x >= 0.0f && e.getDistanceFromDragStart() > 6 && onDrag)
+        // dragging works in both directions (the old check on the position inside the chip blocked right-to-left moves)
+        if (! e.mods.isPopupMenu() && e.getDistanceFromDragStart() > 6 && onDrag)
             onDrag (e.getEventRelativeTo (getParentComponent()).getPosition().x);
+    }
+
+    static juce::String shortName (int t)
+    {
+        static const char* n[kf::FX_COUNT] = { "Trn", "Shf", "Dst", "Clp", "EQ", "MB", "Rev", "Dly", "Fln", "Phs", "Ste", "Hyp", "Pit", "Flt", "OTT", "IR", "Utl", "Spc" };
+        return n[juce::jlimit (0, kf::FX_COUNT - 1, t)];
     }
 
 private:
@@ -672,11 +837,44 @@ public:
         presetBtn.onClick = [this] { showPresetMenu(); };
         addAndMakeVisible (presetBtn);
 
+        setWantsKeyboardFocus (true);
         syncChips();
         startTimerHz (15);
     }
 
     ~FxRack() override { stopTimer(); }
+
+    // Delete removes the selected effect, Alt + left / right moves it
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (selSlot < 0) return false;
+
+        if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
+        {
+            proc.removeFx (scope, selSlot);
+            syncChips();
+            return true;
+        }
+
+        const bool left = k == juce::KeyPress::leftKey, right = k == juce::KeyPress::rightKey;
+
+        if ((left || right) && k.getModifiers().isAltDown())
+        {
+            int pos = -1;
+            const auto rk = proc.getRack (scope);
+            for (size_t i = 0; i < rk.size(); ++i) if (rk[i].id == selSlot) pos = (int) i;
+
+            if (pos >= 0)
+            {
+                proc.moveFx (scope, pos, pos + (right ? 1 : -1));
+                syncChips();
+            }
+
+            return true;
+        }
+
+        return false;
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -713,7 +911,7 @@ private:
     void layoutChips()
     {
         if (chips.empty()) return;
-        chipW = juce::jlimit (80, 150, chipsArea.getWidth() / (int) chips.size());
+        chipW = juce::jlimit (30, 150, chipsArea.getWidth() / (int) chips.size());
         int x = chipsArea.getX();
         for (auto& c : chips) { c->setBounds (x, chipsArea.getY(), chipW - 2, chipsArea.getHeight()); x += chipW; }
     }
@@ -762,6 +960,7 @@ private:
     void select (int id)
     {
         selSlot = id;
+        grabKeyboardFocus();
         for (auto& c : chips) { c->selected = c->slotId == id; c->repaint(); }
         buildPanel();
         resized();

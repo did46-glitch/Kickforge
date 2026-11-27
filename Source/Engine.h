@@ -71,6 +71,7 @@ public:
         layerIdle.fill (true);
         layerIdleCount.fill (0);
         for (float& s : srcState) s = 0.0f;
+        actPrev.fill (false);
     }
 
     // Offline engines build their own rack instances from the shared configuration
@@ -89,6 +90,7 @@ public:
         idle = false;
         idleCount = 0;
         sinceTrigger = 0;
+        if (note >= 0) ++heldCount; else previewHold = true;
         for (float& s : srcState) s = 0.0f;
 
         const int gm = (int) std::lround (kf::toReal (kf::kGlobalInfo[kf::GP_GLIDE_MODE], owner.store.v[(size_t) kf::globIdx (kf::GP_GLIDE_MODE)].load()));
@@ -101,6 +103,7 @@ public:
         curNote = note;
 
         applyRoutes (0.0, ctx.bpm, 0.0);
+        checkActions();
 
         for (int l = 0; l < kf::kLayers; ++l)
         {
@@ -145,6 +148,7 @@ public:
                     v.userStretch = (double) PL (l, kf::LP_STRETCH);
                     if (! live) ensureWsola (l);
                     const auto& a = v.sample->audio;
+                    wsola[(size_t) l].configure (srcSr, PL (l, kf::LP_GRAIN), PL (l, kf::LP_SEARCH));
                     wsola[(size_t) l].start (a.getReadPointer (0), a.getReadPointer (a.getNumChannels() > 1 ? 1 : 0), len, v.s0, v.s1);
                     v.spos = 0.0;
                     v.wsDur = (v.s1 - v.s0) / srcSr * v.userStretch;
@@ -182,6 +186,7 @@ public:
             }
 
             applyRoutes ((double) sinceTrigger / sr, bpm, dt);
+            checkActions();
 
             if (glideOff != 0.0f)
             {
@@ -192,6 +197,16 @@ public:
 
             bool anySolo = false;
             for (int l = 0; l < kf::kLayers; ++l) anySolo = anySolo || PL (l, kf::LP_SOLO) > 0.5f;
+
+            if (previewHold && ! anyActive()) previewHold = false;
+            const bool gateAll = live && PG (kf::GP_GATE) > 0.5f;
+            const float gTarget = (heldCount > 0 || previewHold || ! live) ? 1.0f : 0.0f;
+            const float gAtt = kf::onePoleCoef (sr, 1.0f), gRel = kf::onePoleCoef (sr, std::max (1.0f, PG (kf::GP_GATE_REL)));
+            for (int k = 0; k < n; ++k)
+            {
+                noteGate += (gTarget > noteGate ? gAtt : gRel) * (gTarget - noteGate);
+                gateBuf[k] = noteGate;
+            }
 
             const float subCut = PG (kf::GP_SUBCUT);
             bool anyVoice = false;
@@ -218,7 +233,7 @@ public:
                         {
                             kf::PitchParams pp;
                             pp.semis = totalSemis (l);
-                            pp.winMs = 60.0f;
+                            pp.winMs = PL (l, kf::LP_GRAIN);
                             pp.mix = 1.0f;
                             pitch[(size_t) l].process (tmpL, tmpR, n, pp);
                         }
@@ -227,7 +242,7 @@ public:
                     anyVoice = anyVoice || v.active;
                 }
 
-                const float cut = std::max (PL (l, kf::LP_HPF), subCut);
+                const float cut = v.osc ? PL (l, kf::LP_HPF) : std::max (PL (l, kf::LP_HPF), subCut);
                 if (cut > 20.5f)
                 {
                     static const float q[2] = { 0.5412f, 1.3066f };
@@ -265,10 +280,11 @@ public:
                 const float gl = pan > 0.0f ? 1.0f - pan : 1.0f, gr = pan < 0.0f ? 1.0f + pan : 1.0f;
                 volSm[(size_t) l].set (layerGain (l));
 
+                const bool layerGate = live && ! gateAll && PL (l, kf::LP_GATE) > 0.5f;
                 float lp = 0.0f;
                 for (int k = 0; k < n; ++k)
                 {
-                    const float g = gateSm[(size_t) l].next() * volSm[(size_t) l].next();
+                    const float g = gateSm[(size_t) l].next() * volSm[(size_t) l].next() * (layerGate ? gateBuf[k] : 1.0f);
                     const float a = tmpL[k] * g * gl, b = tmpR[k] * g * gr;
                     oL[start + k] += a;
                     oR[start + k] += b;
@@ -283,7 +299,7 @@ public:
             float mp = 0.0f;
             for (int k = 0; k < n; ++k)
             {
-                const float g = outSm.next();
+                const float g = outSm.next() * (gateAll ? gateBuf[k] : 1.0f);
                 const float a = kf::clampf (oL[start + k] * g, -1.0f, 1.0f);
                 const float b = kf::clampf (oR[start + k] * g, -1.0f, 1.0f);
                 oL[start + k] = a;
@@ -336,6 +352,25 @@ public:
         return t;
     }
 
+    // Modulating a Randomise switch triggers the action once on every rising edge (live engine only)
+    void checkActions()
+    {
+        if (! live) return;
+
+        auto edge = [this] (int slot, bool now)
+        {
+            if (now && ! actPrev[(size_t) slot]) owner.requestRandomise (slot);
+            actPrev[(size_t) slot] = now;
+        };
+
+        edge (0, PG (kf::GP_RAND) > 0.5f);
+        edge (1, PG (kf::GP_FULLRAND) > 0.5f);
+        for (int l = 0; l < kf::kLayers; ++l) edge (2 + l, PL (l, kf::LP_DICE) > 0.5f);
+    }
+
+    void noteOff() { if (heldCount > 0) --heldCount; }
+    void allNotesOff() { heldCount = 0; }
+
     bool anyActive() const { for (const auto& v : voices) if (v.active) return true; return false; }
     double secondsSinceTrigger() const { return (double) sinceTrigger / sr; }
     float peak (int i) const { return peaks[(size_t) i]; }
@@ -381,7 +416,7 @@ private:
     float layerGain (int l) const
     {
         const float db = PL (l, kf::LP_LEVEL);
-        return (db <= -59.9f ? 0.0f : kf::dbToGain (db)) * PL (l, kf::LP_AMP) * (PL (l, kf::LP_INV) > 0.5f ? -1.0f : 1.0f);
+        return (db <= -59.9f ? 0.0f : kf::dbToGain (db + PL (l, kf::LP_BOOST))) * PL (l, kf::LP_AMP) * (PL (l, kf::LP_INV) > 0.5f ? -1.0f : 1.0f);
     }
 
     float totalSemis (int l) const
@@ -399,9 +434,13 @@ private:
         return (int) std::lround (PL (l, kf::LP_MODE)) == 2 ? base : base * std::pow (2.0, (double) totalSemis (l) / 12.0);
     }
 
+    // Oscillators have no root note: they sit on C2 (65.4 Hz) or follow the played note,
+    // then the octave and pitch knobs (and anything modulating them) move them from there.
     double oscFreq (int l) const
     {
-        const double midi = (double) PL (l, kf::LP_ROOT) + (double) totalSemis (l);
+        double note = 36.0;
+        if (PL (l, kf::LP_KEY) > 0.5f && curNote >= 0) note = (double) curNote + (double) glideOff;
+        const double midi = note + 12.0 * (double) PL (l, kf::LP_OCT) + (double) PL (l, kf::LP_PITCH);
         return 440.0 * std::pow (2.0, (midi - 69.0) / 12.0);
     }
 
@@ -419,7 +458,7 @@ private:
     {
         auto R = [this, m] (int p)
         {
-            return kf::toReal (kf::kModInfo[p], owner.store.v[(size_t) kf::modIdx (m, p)].load (std::memory_order_relaxed));
+            return kf::toReal (kf::kModInfo[p], P (kf::modIdx (m, p)));
         };
 
         const int type = (int) std::lround (R (kf::MP_TYPE));
@@ -462,37 +501,43 @@ private:
         for (int idx : touched) modTouched[(size_t) idx] = 0;
         touched.clear();
 
-        bool used[kf::kSources] = {};
-        for (int r = 0; r < kf::kMaxRoutes; ++r)
+        int head[kf::kSources], nxt[kf::kMaxRoutes];
+        for (int& h : head) h = -1;
+
+        for (int r = kf::kMaxRoutes - 1; r >= 0; --r)
         {
-            const int s = owner.store.routes[r].src.load(), tg = owner.store.routes[r].target.load();
-            if (s >= 0 && s < kf::kSources && tg >= 0 && tg < kf::kNumParams) used[s] = true;
+            const int sI = owner.store.routes[r].src.load(), tg = owner.store.routes[r].target.load();
+            if (sI >= 0 && sI < kf::kSources && tg >= 0 && tg < kf::kNumParams) { nxt[r] = head[sI]; head[sI] = r; }
         }
 
-        for (int m = 0; m < kf::kMods; ++m) if (used[m]) srcVal[(size_t) m] = evalMod (m, t, bpm, dt);
-        for (int i = 0; i < kf::kMacros; ++i) if (used[kf::kMods + i]) srcVal[(size_t) (kf::kMods + i)] = owner.getMacro (i);
-
-        for (int r = 0; r < kf::kMaxRoutes; ++r)
+        auto apply = [&] (int sI, float sv)
         {
-            auto& rt = owner.store.routes[r];
-            const int s = rt.src.load(), tg = rt.target.load();
-            if (s < 0 || s >= kf::kSources || tg < 0 || tg >= kf::kNumParams) continue;
-
-            const float sv = srcVal[(size_t) s], a = rt.amount.load();
-
-            if (! modTouched[(size_t) tg])
+            for (int r = head[sI]; r >= 0; r = nxt[r])
             {
-                modTouched[(size_t) tg] = 1;
-                addAcc[(size_t) tg] = 0.0f;
-                mulAcc[(size_t) tg] = 1.0f;
-                touched.push_back (tg);
+                auto& rt = owner.store.routes[r];
+                const int tg = rt.target.load();
+                const float a = kf::toReal (kf::kRouteInfo, P (kf::routeAmtIdx (r)));
+
+                if (! modTouched[(size_t) tg])
+                {
+                    modTouched[(size_t) tg] = 1;
+                    addAcc[(size_t) tg] = 0.0f;
+                    mulAcc[(size_t) tg] = 1.0f;
+                    touched.push_back (tg);
+                }
+
+                if (rt.mode.load() == 0) addAcc[(size_t) tg] += a * sv;
+                else mulAcc[(size_t) tg] *= (a >= 0.0f ? 1.0f - a + a * sv : 1.0f + a * sv);
+
+                if (live) rt.live.store (sv);
             }
+        };
 
-            if (rt.mode.load() == 0) addAcc[(size_t) tg] += a * sv;
-            else mulAcc[(size_t) tg] *= (a >= 0.0f ? 1.0f - a + a * sv : 1.0f + a * sv);
+        for (int i = 0; i < kf::kMacros; ++i)
+            if (head[kf::kMods + i] >= 0) { srcVal[(size_t) (kf::kMods + i)] = owner.getMacro (i); apply (kf::kMods + i, srcVal[(size_t) (kf::kMods + i)]); }
 
-            if (live) rt.live.store (sv);
-        }
+        for (int m = 0; m < kf::kMods; ++m)
+            if (head[m] >= 0) { srcVal[(size_t) m] = evalMod (m, t, bpm, dt); apply (m, srcVal[(size_t) m]); }
     }
 
     void runRack (int scope, float* l, float* r, int n)
@@ -525,7 +570,7 @@ private:
         const double dr = (playRate (l) - v.rate) / (double) n;
         v.sEff = std::pow (2.0, (double) totalSemis (l) / 12.0) * v.userStretch;
         ws.setStretch ((float) v.sEff);
-        const double fadeOut = std::max (1.0, 0.0015 * v.sample->sampleRate);
+        const double fadeOut = std::max (1.0, (double) PL (l, kf::LP_FADEOUT) * 0.001 * v.sample->sampleRate);
 
         for (int k = 0; k < n; ++k)
         {
@@ -567,7 +612,7 @@ private:
         const float* L = a.getReadPointer (0);
         const float* R = a.getReadPointer (a.getNumChannels() > 1 ? 1 : 0);
         const double dr = (playRate (l) - v.rate) / (double) n;
-        const double fadeOut = std::max (1.0, 0.0015 * v.sample->sampleRate);
+        const double fadeOut = std::max (1.0, (double) PL (l, kf::LP_FADEOUT) * 0.001 * v.sample->sampleRate);
 
         for (int k = 0; k < n; ++k)
         {
@@ -602,7 +647,7 @@ private:
         auto& v = voices[(size_t) l];
         const int wave = (int) std::lround (PL (l, kf::LP_WAVE));
         const double df = (oscFreq (l) - v.fcur) / (double) n;
-        const int fadeInN = std::max (1, (int) (0.001 * sr)), fadeOutN = std::max (1, (int) (0.005 * sr));
+        const int fadeInN = std::max (1, (int) (0.001 * sr)), fadeOutN = std::max (1, (int) ((double) PL (l, kf::LP_FADEOUT) * 0.001 * sr));   // the fade-out knob shapes the end of the oscillator
 
         for (int k = 0; k < n; ++k)
         {
@@ -613,13 +658,13 @@ private:
             v.phase += v.fcur / sr;
             v.phase -= std::floor (v.phase);
 
-            float f = 0.8f;
+            float f = 1.0f;
             if (v.age < fadeInN) f *= (float) v.age / (float) fadeInN;
             if (v.oscLeft < fadeOutN) f *= (float) v.oscLeft / (float) fadeOutN;
             ++v.age;
             --v.oscLeft;
 
-            const float s = kf::oscWave (wave, (float) v.phase) * f;
+            const float s = kf::oscBl (wave, (float) v.phase, (float) (v.fcur / sr)) * f;
             tmpL[k] += s;
             tmpR[k] += s;
         }
@@ -648,11 +693,14 @@ private:
     std::vector<int> touched;
     float srcVal[kf::kSources] = {};
     float srcState[kf::kMods] = {};
+    std::array<bool, 2 + kf::kLayers> actPrev {};
 
     std::array<float, kf::kLayers> peaks {};
     std::array<bool, kf::kLayers> layerIdle {};
     std::array<int, kf::kLayers> layerIdleCount {};
-    float masterPeak = 0.0f, glideOff = 0.0f;
+    float masterPeak = 0.0f, glideOff = 0.0f, noteGate = 1.0f, gateBuf[32] = {};
+    int heldCount = 0;
+    bool previewHold = false;
     int lastNote = -1, curNote = -1, idleCount = 0;
     bool idle = true;
     juce::int64 sinceTrigger = 0;

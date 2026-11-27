@@ -8,89 +8,6 @@
 namespace ui
 {
 //==============================================================================
-class RouteRow : public juce::Component
-{
-public:
-    RouteRow (KickForgeAudioProcessor& p, int r, bool showSource, std::function<void()> changed)
-        : proc (p), route (r), onChange (std::move (changed))
-    {
-        auto& rt = proc.store.routes[r];
-        const int src = rt.src.load(), tg = rt.target.load();
-
-        label.setText (showSource ? sourceName (src) : juce::String (kf::targetName (proc.store, tg)), juce::dontSendNotification);
-        label.setColour (juce::Label::textColourId, showSource ? sourceColour (src) : textHi);
-        label.setFont (juce::Font (12.0f, juce::Font::plain));
-        addAndMakeVisible (label);
-
-        amount.setSliderStyle (juce::Slider::LinearHorizontal);
-        amount.setTextBoxStyle (juce::Slider::TextBoxRight, false, 50, 18);
-        amount.setRange (-1.0, 1.0, 0.01);
-        amount.setValue (rt.amount.load(), juce::dontSendNotification);
-        amount.setDoubleClickReturnValue (true, 0.5);
-        amount.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
-        amount.accent = sourceColour (src);
-        amount.onValueChange = [this] { proc.store.routes[route].amount.store ((float) amount.getValue()); ++proc.store.version; };
-        addAndMakeVisible (amount);
-
-        mode.setButtonText (rt.mode.load() == 0 ? "Add" : "Scale");
-        mode.onClick = [this]
-        {
-            auto& m = proc.store.routes[route].mode;
-            m.store (1 - m.load());
-            mode.setButtonText (m.load() == 0 ? "Add" : "Scale");
-            ++proc.store.version;
-        };
-        addAndMakeVisible (mode);
-
-        remove.setButtonText ("x");
-        remove.onClick = [this] { proc.removeRoute (route); if (onChange) onChange(); };
-        addAndMakeVisible (remove);
-    }
-
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (2, 2);
-        remove.setBounds (r.removeFromRight (24));
-        r.removeFromRight (4);
-        mode.setBounds (r.removeFromRight (50));
-        r.removeFromRight (4);
-        label.setBounds (r.removeFromLeft (150));
-        amount.setBounds (r);
-    }
-
-private:
-    KickForgeAudioProcessor& proc;
-    int route;
-    std::function<void()> onChange;
-    juce::Label label;
-    KnobSlider amount;
-    juce::TextButton mode, remove;
-};
-
-class RouteList : public juce::Component
-{
-public:
-    RouteList (KickForgeAudioProcessor& p, const std::vector<int>& routes, bool showSource, std::function<void()> changed)
-    {
-        for (int r : routes)
-        {
-            rows.push_back (std::make_unique<RouteRow> (p, r, showSource, changed));
-            addAndMakeVisible (*rows.back());
-        }
-
-        setSize (430, std::max (1, (int) rows.size()) * 28 + 8);
-    }
-
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (4);
-        for (auto& row : rows) row->setBounds (r.removeFromTop (28));
-    }
-
-private:
-    std::vector<std::unique_ptr<RouteRow>> rows;
-};
-
 class NameInput : public juce::Component
 {
 public:
@@ -158,9 +75,11 @@ public:
         knob.updateText();
 
         knob.onValueChange = [this] { proc.setN (idx, (float) knob.getValue()); };
+        knob.onDragStart = [this] { proc.beginGesture (idx); };
+        knob.onDragEnd = [this] { proc.endGesture (idx); };
 
         juce::Component::SafePointer<PKnob> safe (this);
-        knob.onRightClick = [safe] { if (safe != nullptr) safe->openRoutes(); };
+        knob.onRightClick = [safe] { if (safe != nullptr) safe->showMenu(); };
         addAndMakeVisible (knob);
 
         if (! linear)
@@ -201,17 +120,69 @@ public:
         if (onRouted) onRouted();
     }
 
+    // frequency knobs can show the nearest musical note next to the value
+    void setNoteReadout (bool on)
+    {
+        const kf::PInfo info = pi;
+
+        if (on)
+            knob.textFromValueFunction = [info] (double v) { const float hz = kf::toReal (info, (float) v); return fmtValue (info, hz) + "  " + hzToNote (hz); };
+        else
+            knob.textFromValueFunction = [info] (double v) { return fmtValue (info, kf::toReal (info, (float) v)); };
+
+        knob.updateText();
+    }
+
     KnobSlider knob;
 
 private:
-    void openRoutes()
+    void openRoutes();
+
+    // right-click: reset, edit modulation, host automation slots
+    void showMenu()
     {
+        juce::PopupMenu m, slots;
+        m.addItem (1, "Reset to default");
+
         const auto rs = proc.routesForTarget (target);
-        if (rs.empty()) return;
+        if (! rs.empty()) m.addItem (2, "Edit modulation (" + juce::String ((int) rs.size()) + ")...");
+
+        const int cur = proc.findAutoSlot (idx);
+        m.addSeparator();
+        m.addItem (5, "Assign to the next free automation slot");
+
+        for (int g = 0; g < kAutoSlots / 16; ++g)
+        {
+            juce::PopupMenu sub;
+
+            for (int k = 0; k < 16; ++k)
+            {
+                const int slot = g * 16 + k, tgt = proc.getAutoSlotTarget (slot);
+                sub.addItem (100 + slot, "Slot " + juce::String (slot + 1) + (tgt >= 0 ? "   " + juce::String (kf::targetName (proc.store, tgt)) : juce::String ("   (free)")), true, slot == cur);
+            }
+
+            slots.addSubMenu ("Slots " + juce::String (g * 16 + 1) + " - " + juce::String (g * 16 + 16), sub);
+        }
+
+        m.addSubMenu ("Pick a host automation slot", slots);
+        if (cur >= 0) m.addItem (4, "Remove from automation slot " + juce::String (cur + 1));
 
         juce::Component::SafePointer<PKnob> safe (this);
-        auto content = std::make_unique<RouteList> (proc, rs, true, [safe] { if (safe != nullptr) safe->refreshRings(); });
-        juce::CallOutBox::launchAsynchronously (std::move (content), knob.getScreenBounds(), nullptr);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&knob), [safe] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            auto& p = safe->proc;
+
+            if (r == 1) { p.setN (safe->idx, p.defaultN (safe->idx)); safe->knob.setValue (p.defaultN (safe->idx), juce::dontSendNotification); }
+            else if (r == 2) safe->openRoutes();
+            else if (r == 4) p.clearAutoSlot (p.findAutoSlot (safe->idx));
+            else if (r == 5)
+            {
+                for (int k = 0; k < kAutoSlots; ++k)
+                    if (p.getAutoSlotTarget (k) < 0) { p.assignAutoSlot (k, safe->idx); break; }
+            }
+            else if (r >= 100 && r < 100 + kAutoSlots) p.assignAutoSlot (r - 100, safe->idx);
+        });
     }
 
     void refreshRings()
@@ -224,7 +195,7 @@ private:
         for (int r : rs)
         {
             const auto& rt = proc.store.routes[r];
-            const float a = rt.amount.load(), live = rt.live.load();
+            const float a = proc.getReal (kf::routeAmtIdx (r)), live = rt.live.load();
 
             if (rt.mode.load() == 0)
             {
@@ -261,6 +232,124 @@ private:
     bool isLinear, hadRings = false;
     kf::PInfo pi;
     juce::Label name;
+};
+
+//==============================================================================
+// One modulation route: source, target, amount (a real parameter, so it can be modulated too), mode, remove
+class RouteRow : public juce::Component
+{
+public:
+    RouteRow (KickForgeAudioProcessor& p, int r, bool showSource, std::function<void()> changed)
+        : proc (p), route (r), onChange (std::move (changed)),
+          amount (p, kf::routeAmtIdx (r), "", sourceColour (p.store.routes[r].src.load()), true)
+    {
+        auto& rt = proc.store.routes[r];
+        const int src = rt.src.load(), tg = rt.target.load();
+
+        label.setText (showSource ? sourceName (src) : juce::String (kf::targetName (proc.store, tg)), juce::dontSendNotification);
+        label.setColour (juce::Label::textColourId, showSource ? sourceColour (src) : textHi);
+        label.setFont (juce::Font (12.0f, juce::Font::plain));
+        addAndMakeVisible (label);
+
+        amount.onRouted = [this] { if (onChange) onChange(); };
+        addAndMakeVisible (amount);
+
+        mode.setButtonText (rt.mode.load() == 0 ? "Add" : "Scale");
+        mode.onClick = [this]
+        {
+            auto& m = proc.store.routes[route].mode;
+            m.store (1 - m.load());
+            mode.setButtonText (m.load() == 0 ? "Add" : "Scale");
+            ++proc.store.version;
+        };
+        addAndMakeVisible (mode);
+
+        remove.setButtonText ("x");
+        remove.onClick = [this] { proc.removeRoute (route); if (onChange) onChange(); };
+        addAndMakeVisible (remove);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (2, 2);
+        remove.setBounds (r.removeFromRight (24));
+        r.removeFromRight (4);
+        mode.setBounds (r.removeFromRight (50));
+        r.removeFromRight (4);
+        label.setBounds (r.removeFromLeft (150));
+        amount.setBounds (r);
+    }
+
+private:
+    KickForgeAudioProcessor& proc;
+    int route;
+    std::function<void()> onChange;
+    juce::Label label;
+    PKnob amount;
+    juce::TextButton mode, remove;
+};
+
+class RouteList : public juce::Component
+{
+public:
+    RouteList (KickForgeAudioProcessor& p, const std::vector<int>& routes, bool showSource, std::function<void()> changed)
+    {
+        for (int r : routes)
+        {
+            rows.push_back (std::make_unique<RouteRow> (p, r, showSource, changed));
+            addAndMakeVisible (*rows.back());
+        }
+
+        setSize (430, std::max (1, (int) rows.size()) * 28 + 8);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (4);
+        for (auto& row : rows) row->setBounds (r.removeFromTop (28));
+    }
+
+private:
+    std::vector<std::unique_ptr<RouteRow>> rows;
+};
+
+inline void PKnob::openRoutes()
+{
+    const auto rs = proc.routesForTarget (target);
+    if (rs.empty()) return;
+
+    juce::Component::SafePointer<PKnob> safe (this);
+    auto content = std::make_unique<RouteList> (proc, rs, true, [safe] { if (safe != nullptr) safe->refreshRings(); });
+    juce::CallOutBox::launchAsynchronously (std::move (content), knob.getScreenBounds(), nullptr);
+}
+
+//==============================================================================
+// While a modulator is dragged over a component and rests there for a moment, onHover fires.
+// Used to switch tabs, layers and effects, so the knob you want is reachable with the same drag.
+class DragHoverSwitch : public juce::DragAndDropTarget, private juce::Timer
+{
+public:
+    std::function<void()> onHover;
+
+    ~DragHoverSwitch() override { stopTimer(); }
+
+    bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("mod:"); }
+    void itemDragEnter (const SourceDetails&) override { startTimer (320); }
+    void itemDragExit (const SourceDetails&) override { stopTimer(); }
+    void itemDropped (const SourceDetails&) override { stopTimer(); }
+
+private:
+    void timerCallback() override
+    {
+        stopTimer();
+        if (onHover) onHover();
+    }
+};
+
+class TabButton : public juce::TextButton, public DragHoverSwitch
+{
+public:
+    using juce::TextButton::TextButton;
 };
 
 //==============================================================================

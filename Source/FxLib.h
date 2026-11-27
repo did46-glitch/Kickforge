@@ -21,7 +21,7 @@ public:
 };
 
 enum FxType { FX_TRANS, FX_SHIFT, FX_DIST, FX_CLIP, FX_EQ, FX_MB, FX_REVERB, FX_DELAY, FX_FLANGER, FX_PHASER,
-              FX_STEREO, FX_HYPER, FX_PITCH, FX_FILTER, FX_OTT, FX_CONV, FX_COUNT };
+              FX_STEREO, FX_HYPER, FX_PITCH, FX_FILTER, FX_OTT, FX_CONV, FX_UTIL, FX_SPECIAL, FX_COUNT };
 
 struct FxTypeInfo { const char* name; int n; PInfo p[kOnK]; };
 
@@ -38,18 +38,21 @@ inline const std::array<FxTypeInfo, FX_COUNT>& fxTable()
             a[(size_t) type].n = i;
         };
 
-        def (FX_TRANS, "Transient", { PF ("Attack", -1, 1, 0, F_PCT), PF ("Sustain", -1, 1, 0, F_PCT) });
+        def (FX_TRANS, "Transient", { PF ("Attack", -1, 1, 0, F_PCT), PF ("Sustain", -1, 1, 0, F_PCT),
+                                      PF ("Speed", 0.05f, 20, 0.4f, F_MS, 0.4f), PF ("Release", 10, 500, 150, F_MS, 0.5f), PF ("Smooth", 0.5f, 50, 3, F_MS, 0.5f),
+                                      PF ("Mix", 0, 1, 1, F_PCT), PF ("Output", -24, 12, 0, F_DB) });
         def (FX_SHIFT, "Freq shifter", { PF ("Shift", -500, 500, 0, F_HZ), PF ("Mix", 0, 1, 1, F_PCT) });
         def (FX_DIST, "Distortion", { PC ("Type", "Overdrive|Hard clip|Soft clip|Wavefold|Bitcrush|Tube|Rectify"),
                                       PF ("Drive", 0, 1, 0.3f, F_PCT), PF ("Shape", 0, 1, 0, F_PCT), PF ("Tone", 200, 20000, 20000, F_HZ, 0.3f),
-                                      PF ("Mix", 0, 1, 1, F_PCT), PF ("Stages", 1, 4, 1, F_INT) });
+                                      PF ("Mix", 0, 1, 1, F_PCT), PF ("Stages", 1, 4, 1, F_INT),
+                                      PF ("Pre low cut", 20, 2000, 20, F_HZ, 0.4f), PF ("Output", -24, 12, 0, F_DB) });
         def (FX_CLIP, "Clipper", { PF ("Drive", 0, 24, 0, F_DB), PF ("Ceiling", -12, 0, 0, F_DB), PF ("Soft", 0, 1, 0, F_PCT) });
-        def (FX_EQ, "EQ", { PF ("Low cut", 20, 500, 20, F_HZ, 0.4f), PC ("Low cut slope", "12 dB|24 dB|48 dB", 1),
-                            PF ("High cut", 2000, 20000, 20000, F_HZ, 0.4f), PC ("High cut slope", "12 dB|24 dB|48 dB", 1),
-                            PC ("B1 type", "Bell|Low shelf|High shelf|Notch", 1), PF ("B1 freq", 20, 20000, 60, F_HZ, 0.3f), PF ("B1 gain", -18, 18, 0, F_DB), PF ("B1 Q", 0.3f, 8, 1, F_PLAIN, 0.5f), PC ("B1 mode", "Stereo|Mid|Side"),
-                            PC ("B2 type", "Bell|Low shelf|High shelf|Notch", 0), PF ("B2 freq", 20, 20000, 120, F_HZ, 0.3f), PF ("B2 gain", -18, 18, 0, F_DB), PF ("B2 Q", 0.3f, 8, 1, F_PLAIN, 0.5f), PC ("B2 mode", "Stereo|Mid|Side"),
-                            PC ("B3 type", "Bell|Low shelf|High shelf|Notch", 0), PF ("B3 freq", 20, 20000, 2500, F_HZ, 0.3f), PF ("B3 gain", -18, 18, 0, F_DB), PF ("B3 Q", 0.3f, 8, 1, F_PLAIN, 0.5f), PC ("B3 mode", "Stereo|Mid|Side"),
-                            PC ("B4 type", "Bell|Low shelf|High shelf|Notch", 2), PF ("B4 freq", 20, 20000, 8000, F_HZ, 0.3f), PF ("B4 gain", -18, 18, 0, F_DB), PF ("B4 Q", 0.3f, 8, 1, F_PLAIN, 0.5f), PC ("B4 mode", "Stereo|Mid|Side") });
+        def (FX_EQ, "EQ", { PF ("Low cut", 20, 20000, 20, F_HZ, 0.3f), PC ("Low cut slope", "12 dB|24 dB|48 dB|72 dB|96 dB", 1),
+                            PF ("High cut", 20, 20000, 20000, F_HZ, 0.3f), PC ("High cut slope", "12 dB|24 dB|48 dB|72 dB|96 dB", 1),
+                            PC ("B1 type", "Bell|Low shelf|High shelf|Notch", 1), PF ("B1 freq", 20, 20000, 60, F_HZ, 0.3f), PF ("B1 gain", -30, 30, 0, F_DB), PF ("B1 Q", 0.1f, 40, 1, F_PLAIN, 0.4f), PC ("B1 mode", "Stereo|Mid|Side"),
+                            PC ("B2 type", "Bell|Low shelf|High shelf|Notch", 0), PF ("B2 freq", 20, 20000, 120, F_HZ, 0.3f), PF ("B2 gain", -30, 30, 0, F_DB), PF ("B2 Q", 0.1f, 40, 1, F_PLAIN, 0.4f), PC ("B2 mode", "Stereo|Mid|Side"),
+                            PC ("B3 type", "Bell|Low shelf|High shelf|Notch", 0), PF ("B3 freq", 20, 20000, 2500, F_HZ, 0.3f), PF ("B3 gain", -30, 30, 0, F_DB), PF ("B3 Q", 0.1f, 40, 1, F_PLAIN, 0.4f), PC ("B3 mode", "Stereo|Mid|Side"),
+                            PC ("B4 type", "Bell|Low shelf|High shelf|Notch", 2), PF ("B4 freq", 20, 20000, 8000, F_HZ, 0.3f), PF ("B4 gain", -30, 30, 0, F_DB), PF ("B4 Q", 0.1f, 40, 1, F_PLAIN, 0.4f), PC ("B4 mode", "Stereo|Mid|Side") });
         def (FX_MB, "Multiband", { PF ("Split 1", 40, 400, 120, F_HZ, 0.5f), PF ("Split 2", 500, 8000, 2500, F_HZ, 0.5f),
                                    PF ("Low thresh", -48, 0, -18, F_DB), PF ("Mid thresh", -48, 0, -18, F_DB), PF ("High thresh", -48, 0, -18, F_DB),
                                    PF ("Ratio", 1, 20, 4, F_RATIO, 0.5f), PF ("Makeup", 0, 12, 0, F_DB) });
@@ -63,9 +66,9 @@ inline const std::array<FxTypeInfo, FX_COUNT>& fxTable()
                                   PC ("Division R", "1/4|1/8|1/16|1/32|1/4T|1/8T|1/16T|1/8.|1/16.|1/2|1 bar", 1),
                                   PF ("Feedback", 0, 0.95f, 0.35f, F_PCT), PB ("Ping-pong"), PF ("Low cut", 20, 2000, 20, F_HZ, 0.4f),
                                   PF ("High cut", 500, 20000, 20000, F_HZ, 0.4f), PF ("Mix", 0, 1, 0.3f, F_PCT) });
-        def (FX_FLANGER, "Flanger", { PF ("Rate", 0.02f, 10, 0.3f, F_HZ, 0.4f), PF ("Depth", 0, 1, 0.6f, F_PCT), PF ("Delay", 0.1f, 10, 2, F_MS, 0.5f),
+        def (FX_FLANGER, "Flanger", { PF ("Rate", 0, 10, 0.3f, F_HZ, 0.4f), PF ("Depth", 0, 1, 0.6f, F_PCT), PF ("Delay", 0.1f, 10, 2, F_MS, 0.5f),
                                       PF ("Feedback", -0.95f, 0.95f, 0.4f, F_PCT), PF ("Stereo", 0, 1, 0.5f, F_PCT), PF ("Mix", 0, 1, 0.5f, F_PCT) });
-        def (FX_PHASER, "Phaser", { PF ("Rate", 0.02f, 10, 0.4f, F_HZ, 0.4f), PF ("Depth", 0, 1, 0.7f, F_PCT), PF ("Center", 100, 8000, 800, F_HZ, 0.4f),
+        def (FX_PHASER, "Phaser", { PF ("Rate", 0, 10, 0.4f, F_HZ, 0.4f), PF ("Depth", 0, 1, 0.7f, F_PCT), PF ("Center", 100, 8000, 800, F_HZ, 0.4f),
                                     PC ("Stages", "2|4|6|8|12", 1), PF ("Feedback", -0.95f, 0.95f, 0.3f, F_PCT), PF ("Stereo", 0, 1, 0.5f, F_PCT), PF ("Mix", 0, 1, 0.5f, F_PCT) });
         def (FX_STEREO, "Stereo enhancer", { PF ("Width", 0, 2, 1, F_PCT), PF ("Mid gain", -12, 12, 0, F_DB), PF ("Side gain", -12, 12, 0, F_DB),
                                              PF ("Bass mono", 20, 500, 20, F_HZ, 0.4f) });
@@ -78,9 +81,18 @@ inline const std::array<FxTypeInfo, FX_COUNT>& fxTable()
         def (FX_OTT, "OTT multiband", { PF ("Depth", 0, 1, 1, F_PCT), PF ("Time", 0, 1, 0.5f, F_PCT), PF ("Upward", 0, 1, 1, F_PCT), PF ("Downward", 0, 1, 1, F_PCT),
                                         PF ("In", -12, 12, 0, F_DB), PF ("Out", -12, 12, 0, F_DB),
                                         PF ("Low gain", -12, 12, 0, F_DB), PF ("Mid gain", -12, 12, 0, F_DB), PF ("High gain", -12, 12, 0, F_DB),
-                                        PF ("Split 1", 40, 400, 120, F_HZ, 0.5f), PF ("Split 2", 500, 8000, 2500, F_HZ, 0.5f), PF ("Mix", 0, 1, 1, F_PCT) });
+                                        PF ("Split 1", 40, 400, 120, F_HZ, 0.5f), PF ("Split 2", 500, 8000, 2500, F_HZ, 0.5f), PF ("Mix", 0, 1, 1, F_PCT),
+                                        PF ("Down threshold", -60, 0, -20, F_DB), PF ("Up threshold", -60, 0, -34, F_DB),
+                                        PF ("Down ratio", 1, 20, 5, F_RATIO, 0.5f), PF ("Up ratio", 1, 20, 3, F_RATIO, 0.5f),
+                                        PF ("Attack", 0.05f, 100, 3, F_MS, 0.4f), PF ("Release", 5, 1000, 80, F_MS, 0.4f) });
         def (FX_CONV, "Convolver", { PF ("Mix", 0, 1, 0.5f, F_PCT), PF ("Gain", -24, 12, 0, F_DB), PF ("Pre-delay", 0, 200, 0, F_MS, 0.5f),
-                                     PF ("Low cut", 20, 2000, 20, F_HZ, 0.4f), PF ("High cut", 1000, 20000, 20000, F_HZ, 0.4f) });
+                                     PF ("Low cut", 20, 2000, 20, F_HZ, 0.4f), PF ("High cut", 1000, 20000, 20000, F_HZ, 0.4f),
+                                     PF ("IR start", 0, 3000, 0, F_MS, 0.5f), PF ("IR end trim", 0, 3000, 0, F_MS, 0.5f), PF ("IR stretch", 0.25f, 4, 1, F_X, 0.5f),
+                                     PF ("IR fade out", 0, 3000, 0, F_MS, 0.5f), PB ("IR reverse") });
+        def (FX_UTIL, "Utility", { PF ("Gain", -60, 24, 0, F_DB), PF ("Pan", -1, 1, 0, F_PCT), PF ("Width", 0, 2, 1, F_PCT),
+                                   PB ("Mono"), PB ("Invert L"), PB ("Invert R") });
+        def (FX_SPECIAL, "Special filter", { PC ("Mode", "Comb +|Comb -|Allpass|Formant|Resonator"), PF ("Freq", 20, 8000, 200, F_HZ, 0.4f),
+                                             PF ("Resonance", 0, 0.97f, 0.7f, F_PCT), PF ("Morph", 0, 1, 0, F_PCT), PF ("Mix", 0, 1, 0.5f, F_PCT) });
         return a;
     }();
     return t;
@@ -98,6 +110,20 @@ inline const PInfo* infoOf (const Store& s, int idx)
     {
         const int p = (idx - kLayerBase) % kLayerStride;
         return p < LP_COUNT ? &kLayerInfo[p] : nullptr;
+    }
+
+    if (idx >= kRouteBase) return idx < kRouteBase + kMaxRoutes ? &kRouteInfo : nullptr;
+
+    if (idx >= kLayerExtBase)
+    {
+        const int rel = idx - kLayerExtBase, p = kLayerStride + rel % kLayerExtStride;
+        return (rel / kLayerExtStride < kLayers && p < LP_TOTAL) ? &kLayerInfo[p] : nullptr;
+    }
+
+    if (idx >= kGlobalBase)
+    {
+        const int g = idx - kGlobalBase;
+        return g < GP_COUNT ? &kGlobalInfo[g] : nullptr;
     }
 
     if (idx < kModBase)
@@ -125,6 +151,8 @@ inline std::string targetName (const Store& s, int idx)
 {
     const auto* pi = infoOf (s, idx);
     if (pi == nullptr) return "?";
+    if (idx >= kRouteBase) return "Route " + std::to_string (idx - kRouteBase + 1) + " amount";
+    if (idx >= kLayerExtBase && idx < kRouteBase) return "Layer " + std::to_string ((idx - kLayerExtBase) / kLayerExtStride + 1) + " " + pi->name;
 
     if (idx < kSlotBase)
         return "Layer " + std::to_string ((idx - kLayerBase) / kLayerStride + 1) + " " + pi->name;
@@ -160,7 +188,11 @@ class FxTransient : public FxBase
 public:
     void prepare (double s) override { fx.prepare (s); }
     void reset() override { fx.reset(); }
-    void process (float* l, float* r, int n, const float* p, const FxCtx&) override { TransParams q; q.attack = p[0]; q.sustain = p[1]; fx.process (l, r, n, q); }
+    void process (float* l, float* r, int n, const float* p, const FxCtx&) override
+    {
+        TransParams q; q.attack = p[0]; q.sustain = p[1]; q.speedMs = p[2]; q.releaseMs = p[3]; q.smoothMs = p[4]; q.mix = p[5]; q.outDb = p[6];
+        fx.process (l, r, n, q);
+    }
 private: TransientShaper fx;
 };
 
@@ -182,7 +214,7 @@ public:
     {
         DistParams q;
         q.type = clampi ((int) std::lround (p[0]), 0, 6); q.drive = p[1]; q.shape = p[2]; q.tone = p[3]; q.mix = p[4];
-        q.stages = clampi ((int) std::lround (p[5]), 1, 4);
+        q.stages = clampi ((int) std::lround (p[5]), 1, 4); q.preHp = p[6]; q.outDb = p[7];
         fx.process (l, r, n, q);
     }
 private: Distortion fx;
@@ -255,6 +287,7 @@ public:
         OttParams q;
         q.depth = p[0]; q.time = p[1]; q.up = p[2]; q.down = p[3]; q.inDb = p[4]; q.outDb = p[5];
         q.gLow = p[6]; q.gMid = p[7]; q.gHigh = p[8]; q.f1 = p[9]; q.f2 = p[10]; q.mix = p[11];
+        q.downThr = p[12]; q.upThr = p[13]; q.downRatio = p[14]; q.upRatio = p[15]; q.attackMs = p[16]; q.releaseMs = p[17];
         fx.process (l, r, n, q, c.meter);
     }
 private: OttComp fx;
@@ -310,7 +343,8 @@ public:
         if (n > (int) wl.size()) { wl.resize ((size_t) n); wr.resize ((size_t) n); }
 
         const int dly = (int) (p[2] * 0.001f * (float) sr), size = (int) pd[0].size();
-        const float gain = dbToGain (p[1]), mix = p[0];
+        const float gain = dbToGain (p[1]), mix = clampf (p[0], 0.0f, 1.0f);
+        const float wetG = std::sin (mix * 1.57079633f), dryG = std::cos (mix * 1.57079633f);
         const bool useHp = p[3] > 20.5f, useLp = p[4] < 19900.0f;
 
         for (int c = 0; c < 2; ++c)
@@ -334,8 +368,8 @@ public:
             float a = wl[(size_t) i] * gain, b = wr[(size_t) i] * gain;
             if (useHp) { a = hp[0].process (a); b = hp[1].process (b); }
             if (useLp) { a = lp[0].process (a); b = lp[1].process (b); }
-            l[i] = l[i] * (1.0f - mix) + a * mix;
-            r[i] = r[i] * (1.0f - mix) + b * mix;
+            l[i] = l[i] * dryG + a * wetG;
+            r[i] = r[i] * dryG + b * wetG;
         }
     }
 
@@ -440,6 +474,32 @@ public:
 private: FilterFx fx;
 };
 
+class FxUtil : public FxBase
+{
+public:
+    void prepare (double) override { fx.reset(); }
+    void reset() override { fx.reset(); }
+    void process (float* l, float* r, int n, const float* p, const FxCtx&) override
+    {
+        UtilityParams q; q.gainDb = p[0]; q.pan = p[1]; q.width = p[2]; q.mono = p[3] > 0.5f; q.invL = p[4] > 0.5f; q.invR = p[5] > 0.5f;
+        fx.process (l, r, n, q);
+    }
+private: UtilityFx fx;
+};
+
+class FxSpecial : public FxBase
+{
+public:
+    void prepare (double s) override { fx.prepare (s); }
+    void reset() override { fx.reset(); }
+    void process (float* l, float* r, int n, const float* p, const FxCtx&) override
+    {
+        SpecialParams q; q.mode = clampi ((int) std::lround (p[0]), 0, 4); q.freq = p[1]; q.res = p[2]; q.morph = p[3]; q.mix = p[4];
+        fx.process (l, r, n, q);
+    }
+private: SpecialFilterFx fx;
+};
+
 inline std::unique_ptr<FxBase> makeFx (int type)
 {
     switch (type)
@@ -459,6 +519,8 @@ inline std::unique_ptr<FxBase> makeFx (int type)
         case FX_PITCH:   return std::make_unique<FxPitch>();
         case FX_OTT:     return std::make_unique<FxOtt>();
         case FX_CONV:    return std::make_unique<FxConv>();
+        case FX_UTIL:    return std::make_unique<FxUtil>();
+        case FX_SPECIAL: return std::make_unique<FxSpecial>();
         default:         return std::make_unique<FxFilter>();
     }
 }

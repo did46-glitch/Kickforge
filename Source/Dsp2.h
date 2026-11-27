@@ -54,6 +54,7 @@ public:
     }
 
     static float butterQ (int order, int k) { return 1.0f / (2.0f * std::cos (kPi * (float) (2 * k + 1) / (float) (2 * order))); }
+    static int biqFor (int slope) { static const int t[5] = { 1, 2, 4, 6, 8 }; return t[clampi (slope, 0, 4)]; } // 12, 24, 48, 72, 96 dB/oct
     static bool bandActive (const EqBand& b) { return b.type == 3 || std::fabs (b.g) > 0.05f; }
 
     static void setBand (Biquad& q, const EqBand& b, double sr)
@@ -69,8 +70,8 @@ public:
 
     void process (float* l, float* r, int n, const EqProParams& p)
     {
-        const int lcN = p.lcF > 20.5f ? (1 << clampi (p.lcSlope, 0, 2)) : 0;
-        const int hcN = p.hcF < 19900.0f ? (1 << clampi (p.hcSlope, 0, 2)) : 0;
+        const int lcN = p.lcF > 20.5f ? biqFor (p.lcSlope) : 0;
+        const int hcN = p.hcF < 19900.0f ? biqFor (p.hcSlope) : 0;
 
         for (int c = 0; c < 2; ++c)
         {
@@ -119,13 +120,13 @@ public:
 
         if (p.lcF > 20.5f)
         {
-            const int nb = 1 << clampi (p.lcSlope, 0, 2);
+            const int nb = biqFor (p.lcSlope);
             for (int i = 0; i < nb; ++i) { Biquad q; q.setHighpass (p.lcF, butterQ (2 * nb, i), sr); h *= q.response (f, sr); }
         }
 
         if (p.hcF < 19900.0f)
         {
-            const int nb = 1 << clampi (p.hcSlope, 0, 2);
+            const int nb = biqFor (p.hcSlope);
             for (int i = 0; i < nb; ++i) { Biquad q; q.setLowpass (p.hcF, butterQ (2 * nb, i), sr); h *= q.response (f, sr); }
         }
 
@@ -136,7 +137,7 @@ public:
     }
 
 private:
-    Biquad lc[2][4], hc[2][4], bq[4][2];
+    Biquad lc[2][8], hc[2][8], bq[4][2];
     double sr = 44100.0;
 };
 
@@ -164,7 +165,7 @@ public:
     {
         for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
         w = 0;
-        for (int c = 0; c < 2; ++c) hp[c] = lp[c] = 0.0f;
+        for (int c = 0; c < 4; ++c) hp[c] = lp[c] = 0.0f;
         curL = curR = -1.0f;
     }
 
@@ -194,12 +195,21 @@ public:
             curL += (tgtL - curL) * 0.003f;
             curR += (tgtR - curR) * 0.003f;
 
-            const float dl = readLine (buf[0], w, std::max (1.0f, curL));
-            const float dr = readLine (buf[1], w, std::max (1.0f, curR));
-            float fl = p.pp ? dr : dl, fr = p.pp ? dl : dr;
+            float dl = readLine (buf[0], w, std::max (1.0f, curL));
+            float dr = readLine (buf[1], w, std::max (1.0f, curR));
 
-            if (useHp) { hp[0] += hpC * (fl - hp[0]); fl -= hp[0]; hp[1] += hpC * (fr - hp[1]); fr -= hp[1]; }
-            if (useLp) { lp[0] += lpC * (fl - lp[0]); fl = lp[0]; lp[1] += lpC * (fr - lp[1]); fr = lp[1]; }
+            if (useHp)
+            {
+                hp[0] += hpC * (dl - hp[0]); dl -= hp[0]; hp[2] += hpC * (dl - hp[2]); dl -= hp[2];
+                hp[1] += hpC * (dr - hp[1]); dr -= hp[1]; hp[3] += hpC * (dr - hp[3]); dr -= hp[3];
+            }
+            if (useLp)
+            {
+                lp[0] += lpC * (dl - lp[0]); dl = lp[0]; lp[2] += lpC * (dl - lp[2]); dl = lp[2];
+                lp[1] += lpC * (dr - lp[1]); dr = lp[1]; lp[3] += lpC * (dr - lp[3]); dr = lp[3];
+            }
+
+            const float fl = p.pp ? dr : dl, fr = p.pp ? dl : dr;
 
             const float inL = l[i], inR = r[i];
             buf[0][(size_t) w] = inL + clampf (fl * fb, -4.0f, 4.0f);
@@ -214,7 +224,7 @@ public:
 private:
     std::vector<float> buf[2];
     int size = 0, w = 0;
-    float hp[2] = { 0.0f, 0.0f }, lp[2] = { 0.0f, 0.0f }, curL = -1.0f, curR = -1.0f;
+    float hp[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, lp[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, curL = -1.0f, curR = -1.0f;
     double sr = 44100.0;
 };
 
@@ -457,7 +467,7 @@ public:
         if (std::fabs (p.semis) < 0.001f) return;
 
         const float ratio = std::exp2 (p.semis / 12.0f);
-        const float W = clampf (p.winMs, 10.0f, 150.0f) * 0.001f * (float) sr;
+        const float W = clampf (p.winMs, 10.0f, 200.0f) * 0.001f * (float) sr;
         const float slope = 1.0f - ratio, inc = 1.0f / W;
         const int S = (int) (0.027 * sr);
         const float dNom = 1.0f + (float) S + (ratio > 1.0f ? (ratio - 1.0f) * W : 0.0f);
@@ -577,6 +587,171 @@ public:
 
 private:
     Biquad a[2], b[2];
+    double sr = 44100.0;
+};
+
+//==============================================================================
+// Band-limited saw and square (PolyBLEP) so higher notes do not alias into a high whistle
+inline float polyBlep (float t, float dt)
+{
+    if (t < dt) { t /= dt; return t + t - t * t - 1.0f; }
+    if (t > 1.0f - dt) { t = (t - 1.0f) / dt; return t * t + t + t + 1.0f; }
+    return 0.0f;
+}
+
+inline float oscBl (int type, float p, float dt)
+{
+    if (type == 3) return 2.0f * p - 1.0f - polyBlep (p, dt);
+
+    if (type == 4)
+    {
+        float y = p < 0.5f ? 1.0f : -1.0f;
+        float q = p + 0.5f; if (q >= 1.0f) q -= 1.0f;
+        return y + polyBlep (p, dt) - polyBlep (q, dt);
+    }
+
+    return oscWave (type, p);
+}
+
+//==============================================================================
+struct UtilityParams { float gainDb = 0.0f, pan = 0.0f, width = 1.0f; bool mono = false, invL = false, invR = false; };
+
+class UtilityFx
+{
+public:
+    void reset() { gSm = -1.0f; }
+
+    void process (float* l, float* r, int n, const UtilityParams& p)
+    {
+        const float target = p.gainDb <= -59.9f ? 0.0f : dbToGain (p.gainDb);
+        if (gSm < 0.0f) gSm = target;
+        const float ang = (clampf (p.pan, -1.0f, 1.0f) + 1.0f) * kPi * 0.25f;
+        const float pl = std::cos (ang) * 1.41421356f, pr = std::sin (ang) * 1.41421356f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            gSm += (target - gSm) * 0.01f;
+            float a = l[i], b = r[i];
+            if (p.invL) a = -a;
+            if (p.invR) b = -b;
+            const float m = 0.5f * (a + b), s = 0.5f * (a - b) * (p.mono ? 0.0f : p.width);
+            a = m + s;
+            b = m - s;
+            l[i] = a * pl * gSm;
+            r[i] = b * pr * gSm;
+        }
+    }
+
+private:
+    float gSm = -1.0f;
+};
+
+//==============================================================================
+struct SpecialParams { int mode = 0; float freq = 200.0f, res = 0.7f, morph = 0.0f, mix = 0.5f; };
+
+// 0 comb+, 1 comb-, 2 allpass cascade, 3 formant (vowels), 4 resonator bank
+class SpecialFilterFx
+{
+public:
+    void prepare (double s)
+    {
+        sr = s;
+        size = (int) (sr / 18.0) + 8;
+        for (auto& b : buf) b.assign ((size_t) size, 0.0f);
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        w = 0;
+        for (auto& c : ap) for (auto& f : c) f.reset();
+        for (auto& c : bp) for (auto& f : c) f.reset();
+    }
+
+    void process (float* l, float* r, int n, const SpecialParams& p)
+    {
+        float* d[2] = { l, r };
+        const float mix = clampf (p.mix, 0.0f, 1.0f);
+
+        if (p.mode <= 1)
+        {
+            const float del = clampf ((float) sr / clampf (p.freq, 20.0f, 8000.0f), 2.0f, (float) size - 4.0f);
+            const float g = clampf (p.res, 0.0f, 0.97f) * (p.mode == 0 ? 1.0f : -1.0f);
+            const float comp = 1.0f - 0.5f * std::fabs (g);
+
+            for (int i = 0; i < n; ++i)
+            {
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float x = d[c][i];
+                    const float y = x + g * readLine (buf[c], w, del);
+                    buf[c][(size_t) w] = y;
+                    d[c][i] = x + (y * comp - x) * mix;
+                }
+
+                if (++w >= size) w = 0;
+            }
+
+            return;
+        }
+
+        if (p.mode == 2)
+        {
+            const int stages = 1 + (int) std::lround (clampf (p.morph, 0.0f, 1.0f) * 7.0f);
+            const float q = 0.4f + clampf (p.res, 0.0f, 0.97f) * 6.0f;
+            for (int c = 0; c < 2; ++c)
+                for (int k = 0; k < stages; ++k)
+                    ap[c][(size_t) k].setAllpass (p.freq * (1.0f + 0.35f * (float) k), q, sr);
+
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < n; ++i)
+                {
+                    float y = d[c][i];
+                    for (int k = 0; k < stages; ++k) y = ap[c][(size_t) k].process (y);
+                    d[c][i] += (y - d[c][i]) * mix;
+                }
+
+            return;
+        }
+
+        float f[4], gn[4];
+        int nb;
+
+        if (p.mode == 3)
+        {
+            static const float V[5][3] = { { 800, 1150, 2900 }, { 400, 1600, 2700 }, { 350, 1700, 2700 }, { 450, 800, 2830 }, { 325, 700, 2530 } };
+            const float pos = clampf (p.morph, 0.0f, 1.0f) * 4.0f;
+            const int i0 = std::min (3, (int) pos);
+            const float fr = pos - (float) i0, shift = clampf (p.freq, 20.0f, 8000.0f) / 200.0f;
+            for (int k = 0; k < 3; ++k) f[k] = std::exp (std::log (V[i0][k]) * (1.0f - fr) + std::log (V[i0 + 1][k]) * fr) * shift;
+            gn[0] = 1.0f; gn[1] = 0.8f; gn[2] = 0.5f;
+            nb = 3;
+        }
+        else
+        {
+            for (int k = 0; k < 4; ++k) { f[k] = p.freq * (float) (k + 1); gn[k] = 1.0f / (float) (k + 1); }
+            nb = 4;
+        }
+
+        const float q = 2.0f + clampf (p.res, 0.0f, 0.97f) * 24.0f;
+        for (int c = 0; c < 2; ++c)
+            for (int k = 0; k < nb; ++k)
+                bp[c][(size_t) k].setBandpass (clampf (f[k], 20.0f, (float) sr * 0.45f), q, sr);
+
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                float y = 0.0f;
+                for (int k = 0; k < nb; ++k) y += bp[c][(size_t) k].process (d[c][i]) * gn[k];
+                d[c][i] += (y * 1.6f - d[c][i]) * mix;
+            }
+    }
+
+private:
+    std::vector<float> buf[2];
+    int size = 0, w = 0;
+    Biquad ap[2][8], bp[2][4];
     double sr = 44100.0;
 };
 

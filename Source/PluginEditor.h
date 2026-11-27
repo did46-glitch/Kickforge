@@ -2,20 +2,27 @@
 
 #include "PluginProcessor.h"
 #include "ModPanel.h"
+#include "MatrixPanel.h"
 #include "Viz.h"
 #include <memory>
 #include <vector>
 
-class KickForgeAudioProcessorEditor : public juce::AudioProcessorEditor,
-                                      public juce::DragAndDropContainer,
-                                      private juce::Timer
+// Everything you see in the plugin window. It lives in its own component so that a theme change
+// can simply build a fresh one that uses the new colours.
+class KickForgeBody : public juce::Component,
+                      public juce::DragAndDropContainer,
+                      private juce::Timer
 {
 public:
-    explicit KickForgeAudioProcessorEditor (KickForgeAudioProcessor&);
-    ~KickForgeAudioProcessorEditor() override;
+    KickForgeBody (KickForgeAudioProcessor&, int startLayer, int startTab, std::function<void()> themeChanged);
+    ~KickForgeBody() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    int getSelectedLayer() const { return selLayer; }
+    int getTab() const { return tab; }
 
 private:
     void timerCallback() override;
@@ -27,10 +34,11 @@ private:
     void stepPreset (int dir);
     void showPresetMenu();
     void showRandMenu();
-    void showInitMenu();
     void drawLogo (juce::Graphics& g);
+    void disarmInit();
 
     KickForgeAudioProcessor& proc;
+    std::function<void()> onThemeChanged;
     ui::KickLnF lnf;
 
     std::vector<std::unique_ptr<ui::LayerStrip>> strips;
@@ -38,18 +46,38 @@ private:
     ui::VisualizerComponent viz;
     ui::LayerPanel layerPanel;
     ui::ModPanel modPanel;
+    ui::MatrixPanel matrixPanel;
     std::unique_ptr<ui::FxRack> rack;
     ui::DragKickArea dragArea;
 
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, presetBtn { "Init" }, saveBtn { "Save" }, initBtn { "Init" },
                      folderBtn { "Main folder" }, randBtn { "Randomise" }, optBtn { "..." }, fullRandBtn { "Full random" },
-                     playBtn { "Play" }, exportBtn { "Export WAV" }, tabLayer { "Layer" }, tabMod { "Modulation" };
+                     playBtn { "Play" }, exportBtn { "Export WAV" }, undoBtn { "Undo" }, redoBtn { "Redo" };
+    ui::TabButton tabLayer { "Layer" }, tabMod { "Modulation" }, tabMatrix { "Matrix" };
     std::shared_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> logoArea;
     juce::String shownName;
     float phase = 0.0f;
     float lastPlayhead = -1.0f;
-    int selLayer = 0;
+    int selLayer = 0, tab = 0;
+    bool confirmInit = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickForgeBody)
+};
+
+class KickForgeAudioProcessorEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit KickForgeAudioProcessorEditor (KickForgeAudioProcessor&);
+    ~KickForgeAudioProcessorEditor() override;
+
+    void resized() override;
+
+private:
+    void rebuild();
+
+    KickForgeAudioProcessor& proc;
+    std::unique_ptr<KickForgeBody> body;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickForgeAudioProcessorEditor)
 };

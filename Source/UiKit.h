@@ -5,15 +5,60 @@
 
 namespace ui
 {
-// Ink and slate base, one hue per layer
-inline const juce::Colour bg     { 0xff0b0d12 };
-inline const juce::Colour panel  { 0xff141821 };
-inline const juce::Colour panel2 { 0xff1b2130 };
-inline const juce::Colour textHi { 0xffe8ecf4 };
-inline const juce::Colour textLo { 0xff7d879b };
-inline const juce::Colour hot    { 0xff35e0ff };
-inline const juce::Colour ember  { 0xffff7a1a };
-inline const juce::Colour gold   { 0xffffc857 };
+// Palette: ink and slate base, one hue per layer. Themes swap these colours (see applyTheme).
+inline juce::Colour bg     { 0xff0b0d12 };
+inline juce::Colour panel  { 0xff141821 };
+inline juce::Colour panel2 { 0xff1b2130 };
+inline juce::Colour textHi { 0xffe8ecf4 };
+inline juce::Colour textLo { 0xff7d879b };
+inline juce::Colour hot    { 0xff35e0ff };
+inline juce::Colour ember  { 0xffff7a1a };
+inline juce::Colour gold   { 0xffffc857 };
+inline juce::Colour ink    { 0xffffffff };   // colour of grid lines and tracks (white on dark themes, dark on light ones)
+inline juce::Colour knobTop { 0xff2a3142 };
+inline juce::Colour knobBot { 0xff171b25 };
+inline juce::Colour btnOff  { 0xff252c3b };
+inline bool modern = false;                  // flat look of the newer themes
+
+inline const char* themeName (int t)
+{
+    static const char* n[4] = { "Legacy", "Midnight", "Graphite", "Daylight" };
+    return n[juce::jlimit (0, 3, t)];
+}
+
+inline void applyTheme (int t)
+{
+    t = juce::jlimit (0, 3, t);
+    modern = t != 0;
+
+    switch (t)
+    {
+        case 1:   // Midnight: cool dark with violet and teal
+            bg = juce::Colour (0xff0d0f14); panel = juce::Colour (0xff171a22); panel2 = juce::Colour (0xff222633);
+            textHi = juce::Colour (0xffeef1f8); textLo = juce::Colour (0xff8a93a8); hot = juce::Colour (0xff6ea8ff);
+            ember = juce::Colour (0xff8b6bff); gold = juce::Colour (0xff3fe0c0); ink = juce::Colours::white;
+            knobTop = juce::Colour (0xff2b3040); knobBot = juce::Colour (0xff1c202c); btnOff = juce::Colour (0xff2a2f3f);
+            break;
+        case 2:   // Graphite: neutral grey with amber
+            bg = juce::Colour (0xff111112); panel = juce::Colour (0xff1c1c1f); panel2 = juce::Colour (0xff2a2a2f);
+            textHi = juce::Colour (0xfff2f2f4); textLo = juce::Colour (0xff9a9aa3); hot = juce::Colour (0xff30d158);
+            ember = juce::Colour (0xffff9f0a); gold = juce::Colour (0xffffd60a); ink = juce::Colours::white;
+            knobTop = juce::Colour (0xff35353b); knobBot = juce::Colour (0xff222226); btnOff = juce::Colour (0xff303036);
+            break;
+        case 3:   // Daylight: light theme
+            bg = juce::Colour (0xffe6e9ef); panel = juce::Colour (0xfff6f7fa); panel2 = juce::Colour (0xffdde2ea);
+            textHi = juce::Colour (0xff1b2030); textLo = juce::Colour (0xff566074); hot = juce::Colour (0xff0a74e6);
+            ember = juce::Colour (0xffe65f00); gold = juce::Colour (0xffc58a00); ink = juce::Colour (0xff1b2030);
+            knobTop = juce::Colour (0xfff9fafc); knobBot = juce::Colour (0xffd5dae3); btnOff = juce::Colour (0xffd3d9e3);
+            break;
+        default:  // Legacy: the original look
+            bg = juce::Colour (0xff0b0d12); panel = juce::Colour (0xff141821); panel2 = juce::Colour (0xff1b2130);
+            textHi = juce::Colour (0xffe8ecf4); textLo = juce::Colour (0xff7d879b); hot = juce::Colour (0xff35e0ff);
+            ember = juce::Colour (0xffff7a1a); gold = juce::Colour (0xffffc857); ink = juce::Colours::white;
+            knobTop = juce::Colour (0xff2a3142); knobBot = juce::Colour (0xff171b25); btnOff = juce::Colour (0xff252c3b);
+            break;
+    }
+}
 
 inline juce::Colour layerColour (int i)
 {
@@ -24,12 +69,27 @@ inline juce::Colour layerColour (int i)
 
 inline juce::Colour sourceColour (int src)
 {
-    return src < kf::kMods ? juce::Colour::fromHSV ((float) src / 12.0f + 0.02f, 0.6f, 1.0f, 1.0f) : gold.withMultipliedBrightness (0.7f + 0.1f * (float) (src - kf::kMods));
+    if (src < kf::kMods) return juce::Colour::fromHSV ((float) src / 12.0f + 0.02f, 0.6f, 1.0f, 1.0f);
+    return juce::Colour::fromHSV (0.08f + 0.035f * (float) (src - kf::kMods), 0.72f, 1.0f, 1.0f);   // macros: warm gold to magenta
 }
 
 inline juce::String sourceName (int src)
 {
     return src < kf::kMods ? "Mod " + juce::String (src + 1) : "Macro " + juce::String (src - kf::kMods + 1);
+}
+
+// "A1 +12c": the musical note closest to a frequency
+inline juce::String hzToNote (float hz)
+{
+    if (hz < 8.0f) return {};
+
+    static const char* nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const double midi = 69.0 + 12.0 * std::log2 ((double) hz / 440.0);
+    const int n = (int) std::lround (midi);
+    const int cents = (int) std::lround ((midi - (double) n) * 100.0);
+    auto s = juce::String (nn[((n % 12) + 12) % 12]) + juce::String ((int) std::floor ((double) n / 12.0) - 2);   // same naming as the note knobs: C3 = middle C = 60
+    if (cents != 0) s << (cents > 0 ? " +" : " ") << cents << "c";
+    return s;
 }
 
 inline juce::String fmtValue (const kf::PInfo& p, float v)
@@ -91,6 +151,21 @@ inline float parseValue (const kf::PInfo& p, const juce::String& txt, float curr
         return current;
     }
 
+    // frequencies accept note names too: "A1", "c#2", "Eb3"
+    if (p.fmt == kf::F_HZ && juce::CharacterFunctions::isLetter (t[0]))
+    {
+        static const int base[7] = { 9, 11, 0, 2, 4, 5, 7 };
+        const auto c = juce::CharacterFunctions::toUpperCase (t[0]);
+        if (c >= 'A' && c <= 'G' && (juce::CharacterFunctions::isDigit (t[1]) || t[1] == '#' || t[1] == 'b' || t[1] == '-'))
+        {
+            int semi = base[c - 'A'], pos = 1;
+            if (t[pos] == '#') { ++semi; ++pos; }
+            else if (t[pos] == 'b') { --semi; ++pos; }
+            const int midi = (t.substring (pos).getIntValue() + 2) * 12 + semi;   // C3 = middle C = 60, like the note knobs
+            return (float) (440.0 * std::pow (2.0, ((double) midi - 69.0) / 12.0));
+        }
+    }
+
     double v = t.retainCharacters ("0123456789.-").getDoubleValue();
     if (t.containsIgnoreCase ("k")) v *= 1000.0;
     if (p.fmt == kf::F_PCT) v /= 100.0;
@@ -115,7 +190,7 @@ public:
         setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         setTextBoxStyle (juce::Slider::TextBoxBelow, false, 66, 14);
         setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
-        setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffc5ccdb));
+        setColour (juce::Slider::textBoxTextColourId, textHi.withAlpha (0.85f));
         setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
     }
@@ -200,19 +275,27 @@ private:
 class KickLnF : public juce::LookAndFeel_V4
 {
 public:
-    KickLnF()
+    KickLnF() { refreshColours(); }
+
+    // called again whenever the theme changes
+    void refreshColours()
     {
-        setColourScheme (juce::LookAndFeel_V4::getMidnightColourScheme());
+        setColourScheme (modern && bg.getBrightness() > 0.5f ? juce::LookAndFeel_V4::getLightColourScheme() : juce::LookAndFeel_V4::getMidnightColourScheme());
         setColour (juce::ResizableWindow::backgroundColourId, bg);
         setColour (juce::TextButton::buttonColourId, panel2);
         setColour (juce::TextButton::textColourOffId, textHi);
-        setColour (juce::TextButton::textColourOnId, bg);
+        setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b0d12));
         setColour (juce::ComboBox::textColourId, textHi);
         setColour (juce::ComboBox::backgroundColourId, panel2);
         setColour (juce::PopupMenu::backgroundColourId, panel);
         setColour (juce::PopupMenu::textColourId, textHi);
         setColour (juce::PopupMenu::highlightedBackgroundColourId, panel2.brighter (0.25f));
+        setColour (juce::PopupMenu::highlightedTextColourId, textHi);
         setColour (juce::Label::textColourId, textHi);
+        setColour (juce::Slider::textBoxTextColourId, textHi.withAlpha (0.85f));
+        setColour (juce::TextEditor::backgroundColourId, panel2);
+        setColour (juce::TextEditor::textColourId, textHi);
+        setColour (juce::TextEditor::outlineColourId, ink.withAlpha (0.15f));
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
@@ -227,17 +310,19 @@ public:
         const auto c = b.getCentre();
         const float angle = startAngle + pos * (endAngle - startAngle);
 
-        g.setColour (accent.withAlpha (0.04f + 0.10f * hover));
-        g.fillEllipse (c.x - radius - 3.0f, c.y - radius - 3.0f, (radius + 3.0f) * 2.0f, (radius + 3.0f) * 2.0f);
+        if (! modern)   // the flat themes have no glow behind the knob
+        {
+            g.setColour (accent.withAlpha (0.04f + 0.10f * hover));
+            g.fillEllipse (c.x - radius - 3.0f, c.y - radius - 3.0f, (radius + 3.0f) * 2.0f, (radius + 3.0f) * 2.0f);
+        }
 
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a3142), c.x, c.y - radius,
-                                                 juce::Colour (0xff171b25), c.x, c.y + radius, false));
+        g.setGradientFill (juce::ColourGradient (knobTop, c.x, c.y - radius, knobBot, c.x, c.y + radius, false));
         g.fillEllipse (c.x - radius * 0.72f, c.y - radius * 0.72f, radius * 1.44f, radius * 1.44f);
 
         const float ar = radius - 2.0f;
         juce::Path track;
         track.addCentredArc (c.x, c.y, ar, ar, 0.0f, startAngle, endAngle, true);
-        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.setColour (ink.withAlpha (0.10f));
         g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         const double mn = s.getMinimum(), mx = s.getMaximum();
@@ -273,7 +358,7 @@ public:
         }
 
         const float pr = radius * 0.72f;
-        g.setColour (juce::Colours::white.withAlpha (0.92f));
+        g.setColour (ink.withAlpha (0.92f));
         g.drawLine (c.x + std::sin (angle) * pr * 0.35f, c.y - std::cos (angle) * pr * 0.35f,
                     c.x + std::sin (angle) * pr * 0.95f, c.y - std::cos (angle) * pr * 0.95f, 2.2f);
     }
@@ -286,7 +371,7 @@ public:
         const float hover = ks != nullptr ? ks->hover : 0.0f;
         const float cy = (float) y + (float) h * 0.5f;
 
-        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.setColour (ink.withAlpha (0.09f));
         g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
         g.setColour (accent.withAlpha (0.9f));
         g.fillRoundedRectangle ((float) x, cy - 2.0f, std::max (0.0f, sliderPos - (float) x), 4.0f, 2.0f);
@@ -317,15 +402,15 @@ public:
     {
         const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
         const bool on = b.getToggleState();
-        auto base = on ? b.findColour (juce::TextButton::buttonOnColourId) : juce::Colour (0xff252c3b);
+        auto base = on ? b.findColour (juce::TextButton::buttonOnColourId) : btnOff;
 
         if (highlighted) base = base.brighter (0.15f);
         if (down) base = base.darker (0.2f);
 
         g.setColour (base);
-        g.fillRoundedRectangle (r, 5.0f);
-        g.setColour (juce::Colours::white.withAlpha (on ? 0.0f : 0.07f));
-        g.drawRoundedRectangle (r, 5.0f, 1.0f);
+        g.fillRoundedRectangle (r, modern ? 7.0f : 5.0f);
+        g.setColour (ink.withAlpha (on ? 0.0f : 0.07f));
+        g.drawRoundedRectangle (r, modern ? 7.0f : 5.0f, 1.0f);
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
@@ -338,7 +423,7 @@ public:
         const auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (0.5f);
         g.setColour (panel2);
         g.fillRoundedRectangle (r, 5.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.setColour (ink.withAlpha (0.08f));
         g.drawRoundedRectangle (r, 5.0f, 1.0f);
 
         juce::Path p;
@@ -446,7 +531,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto b = getLocalBounds().toFloat();
-        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.setColour (ink.withAlpha (0.08f));
         g.fillRoundedRectangle (b, 2.0f);
 
         const float p = juce::jlimit (0.0f, 1.0f, (kf::gainToDb (shown) + 48.0f) / 48.0f);
