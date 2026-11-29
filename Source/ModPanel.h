@@ -633,12 +633,37 @@ public:
             info.setBounds (top);
             r.removeFromTop (4);
 
-            auto bottom = r.removeFromBottom (104);
+            // the settings of the modulator flow into as many rows as the width needs; the knobs shrink a little in a small panel
+            std::vector<juce::Rectangle<int>> boxes;
+            int needed = 104;
+            const float scales[3] = { 1.0f, 0.85f, 0.72f };
+
+            for (float sc : scales)
+            {
+                boxes.clear();
+                int x = 0, y = 0, rowH = 0;
+
+                for (auto& it : items)
+                {
+                    const float k = it.h >= 60 ? sc : 1.0f;
+                    const int w = (int) std::lround ((float) it.w * k), h = (int) std::lround ((float) it.h * k);
+
+                    if (x > 0 && x + w > r.getWidth()) { x = 0; y += rowH + 2; rowH = 0; }
+                    boxes.push_back ({ x, y, w, h });
+                    x += w + 4;
+                    rowH = std::max (rowH, h);
+                }
+
+                needed = y + rowH + 4;
+                if (needed <= std::max (104, r.getHeight() - 94) || sc == scales[2]) break;
+            }
+
+            auto bottom = r.removeFromBottom (needed);
             r.removeFromBottom (4);
             shape.setBounds (r);
 
-            int x = bottom.getX();
-            for (auto& it : items) { it.c->setBounds (x, bottom.getY(), it.w, it.h); x += it.w + 4; }
+            for (size_t i = 0; i < items.size() && i < boxes.size(); ++i)
+                items[i].c->setBounds (boxes[i].translated (bottom.getX(), bottom.getY()));
         }
         else
         {

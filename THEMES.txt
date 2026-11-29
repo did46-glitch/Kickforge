@@ -1,0 +1,58 @@
+KICKFORGE THEME FILES
+=====================
+A theme is a small text file that ends in .kftheme. Put it in the Themes folder
+(Preset menu > Theme > Open the theme folder), then Preset menu > Theme > Reload themes
+and pick it. The built-in themes are written there too, as examples (Electrical.kftheme
+shows a complete one with its own layout).
+
+The file is JSON: double quotes only, no comments, colours as "#RRGGBB" (or "#AARRGGBB").
+Everything is optional except "name"; what you leave out stays as in the Legacy theme.
+
+"name"          shown in the menu. A file with the name of a built-in theme replaces it.
+"author", "description"   free text.
+
+"colors"
+   bg         window background
+   panel      boxes and panels            panel2   buttons, sliders, inner boxes
+   textHi     main text                   textLo   quiet text
+   ember      main accent: active tabs and buttons, selections
+   hot        second accent: visualizer, markers, edit handles
+   gold       third accent: small highlights
+   ink        grid lines and tracks (white on dark themes, dark on light themes)
+   knobTop, knobBot   the gradient of the knob caps       btnOff   buttons that are off
+   warn1, warn2       stereo phase warning colours
+   layers   7 colours: layer 1 to 6 and the master (fewer are repeated)
+   bands    4 colours: the EQ bands
+   mods     [from, to]   modulators 1 to 12 are blended from the first to the second colour
+   macros   [from, to]   the same for macros 1 to 16
+            (leave "mods" / "macros" out for the rainbow of the classic themes)
+
+"style"
+   "modern": true   flat look (no glow behind the knobs, rounder buttons)
+   "fader":  "classic" | "bolt"     the volume faders; "bolt" = animated lightning bolt
+   "logo":   "flame" | "bolt"       the animated symbol next to the KickForge name
+
+"layout"   where everything goes (leave it out for the classic arrangement)
+   A tree of boxes. A box is one of:
+   "row"     children side by side         "column"  children one below the other
+             "gap": pixels between the children (default 8), "pad": pixels around them (default 0)
+   Every child can have "size" (fixed pixels) or "weight" (share of what is left, default 1),
+   and "min" / "max" pixels. The window can be stretched: fixed sizes shrink together when
+   there is too little room, weights take the rest.
+   The parts (leaves):
+   "header"   logo, presets and the main buttons (needed)
+   "strips"   the layer strips (needed).  "orientation": "vertical" | "horizontal",
+              "master": true | false (the master strip joins them)
+   "tabs"     panels that share one area with tab buttons: "tabs": ["layer","mod","matrix"]
+              (any of them, in the order of the buttons), "bar": "top" | "bottom"
+   "layer", "mod", "matrix"   one of those panels on its own, always visible
+   "viz"      the visualizer           "fx"   the effect rack
+   "master"   the master strip on its own (only if "strips" has "master": false)
+   "spacer"   empty space
+   A part that is not in the layout is not shown.
+
+Example (a small theme that only changes colours):
+{
+  "name": "Ruby",
+  "colors": { "bg": "#12060a", "panel": "#1d0b11", "ember": "#ff2d55", "hot": "#ff8aa1" }
+}

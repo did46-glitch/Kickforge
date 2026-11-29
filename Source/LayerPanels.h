@@ -256,14 +256,31 @@ public:
         wave.setBounds (r.removeFromLeft (std::max (230, r.getWidth() / 3)));
         r.removeFromLeft (10);
 
-        int x = r.getX(), y = r.getY(), rowH = 0, lastH = 0;
-        for (auto& it : items)
+        // rows of knobs, then the switches; if that is too tall for a small panel, the knobs are tried a little smaller
+        const float scales[4] = { 1.0f, 0.9f, 0.8f, 0.7f };
+
+        for (float sc : scales)
         {
-            if ((x + it.w > r.getRight() && x > r.getX()) || (it.h != lastH && rowH > 0 && it.h < 60 && lastH >= 60)) { x = r.getX(); y += rowH + 4; rowH = 0; }
-            it.c->setBounds (x, y, it.w, it.h);
-            x += it.w + 2;
-            rowH = std::max (rowH, it.h);
-            lastH = it.h;
+            int x = r.getX(), y = r.getY(), rowH = 0, lastH = 0;
+            std::vector<juce::Rectangle<int>> boxes;
+
+            for (auto& it : items)
+            {
+                const float k = it.h >= 60 ? sc : 1.0f;
+                const int w = (int) std::lround ((float) it.w * k), h = (int) std::lround ((float) it.h * k);
+
+                if ((x + w > r.getRight() && x > r.getX()) || (h != lastH && rowH > 0 && h < 60 && lastH >= 60)) { x = r.getX(); y += rowH + 4; rowH = 0; }
+                boxes.push_back ({ x, y, w, h });
+                x += w + 2;
+                rowH = std::max (rowH, h);
+                lastH = h;
+            }
+
+            if (y + rowH <= r.getBottom() + 4 || sc == scales[3])
+            {
+                for (size_t i = 0; i < items.size(); ++i) items[i].c->setBounds (boxes[i]);
+                break;
+            }
         }
     }
 
@@ -315,6 +332,7 @@ private:
             }
 
             add (std::make_unique<LabeledBox> ("Pitch mode", std::make_unique<PCombo> (proc, L (kf::LP_MODE))), 130, 44);
+            add (std::make_unique<LabeledBox> ("", std::make_unique<PToggle> (proc, L (kf::LP_MSUB), "Uses master sub cut", col)), 170, 44);
         }
         else
         {
@@ -360,6 +378,7 @@ public:
     {
         addMouseListener (this, true);
         onHover = [this] { if (onSelect) onSelect (slot); };
+        vol.knob.isFader = true;
 
         sampleBtn.onClick = [this] { chooseSample(); };
         addAndMakeVisible (sampleBtn);
@@ -402,7 +421,7 @@ public:
     }
 
     void setSelected (bool s) { selected = s; repaint(); }
-    void tick() { meter.tick(); }
+    void tick() { meter.tick(); if (faderStyle == 1) vol.knob.repaint(); }   // the bolt fader is animated
 
     void refresh()
     {
@@ -452,7 +471,51 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8, 6);
+        // narrow strips (a row of strips along the bottom in some themes): everything is stacked
+        const bool compact = getWidth() < 300;
+
+        if (compact != compactMode)
+        {
+            compactMode = compact;
+            vol.knob.setTextBoxStyle (compact ? juce::Slider::TextBoxBelow : juce::Slider::TextBoxRight, false, 66, compact ? 14 : 18);
+        }
+
+        auto r = getLocalBounds().reduced (compact ? 7 : 8, 6);
+
+        if (compact)
+        {
+            const int used = 24 + 22 + 22 + 22 + 6 + 34;
+            const int gap = std::max (2, std::min (6, (r.getHeight() - used) / 5));
+
+            auto a = r.removeFromTop (24);
+            a.removeFromLeft (28);
+            sampleBtn.setBounds (a);
+            r.removeFromTop (gap);
+
+            auto b = r.removeFromTop (22);
+            const int bw = (b.getWidth() - 6) / 3;
+            diceBtn.setBounds (b.removeFromLeft (bw)); b.removeFromLeft (3);
+            muteBtn.setBounds (b.removeFromLeft (bw)); b.removeFromLeft (3);
+            soloBtn.setBounds (b);
+            r.removeFromTop (gap);
+
+            auto c = r.removeFromTop (22);
+            const int cw = (c.getWidth() - 9) / 4;
+            lockBtn.setBounds (c.removeFromLeft (cw)); c.removeFromLeft (3);
+            invBtn.setBounds (c.removeFromLeft (cw));  c.removeFromLeft (3);
+            keyBtn.setBounds (c.removeFromLeft (cw));  c.removeFromLeft (3);
+            initBtn.setBounds (c);
+            r.removeFromTop (gap);
+
+            folderBtn.setBounds (r.removeFromTop (22));
+            r.removeFromTop (gap);
+
+            meter.setBounds (r.removeFromTop (6));
+            r.removeFromTop (gap);
+            vol.setBounds (r);
+            return;
+        }
+
         const int gapY = std::max (4, (r.getHeight() - 26 - 22 - 20) / 2);
 
         auto a = r.removeFromTop (26);
@@ -601,7 +664,7 @@ private:
     PToggle muteBtn, soloBtn, lockBtn, invBtn, keyBtn;
     PKnob vol;
     juce::TextButton folderBtn;
-    bool confirmInit = false;
+    bool confirmInit = false, compactMode = false;
     LevelMeter meter;
     std::vector<juce::File> subs;
     std::shared_ptr<juce::FileChooser> chooser;
@@ -623,6 +686,7 @@ public:
     {
         addMouseListener (this, true);
         onHover = [this] { if (onSelect) onSelect(); };
+        slider.isFader = true;
 
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 18);
@@ -643,7 +707,7 @@ public:
         addAndMakeVisible (gateRel);
     }
 
-    void tick() { meter.tick(); }
+    void tick() { meter.tick(); if (faderStyle == 1) slider.repaint(); }
     void setSelected (bool s) { selected = s; repaint(); }
 
     void paint (juce::Graphics& g) override
@@ -663,13 +727,58 @@ public:
         g.drawText ("Master", 14, 6, 120, 20, juce::Justification::centredLeft);
         g.setColour (textLo);
         g.setFont (11.0f);
+
+        if (compactMode)
+        {
+            g.drawText ("Glide", glideCap, juce::Justification::centredLeft);
+            g.drawText ("Sub cut", subCap, juce::Justification::centredLeft);
+            return;
+        }
+
         g.drawText ("Note glide / portamento", capX, 6, 200, 12, juce::Justification::centredLeft);
-        g.drawText ("Sub cut on all sample layers", capX, 44, 200, 12, juce::Justification::centredLeft);
+        g.drawText ("Sub cut (sample layers that use it)", capX, 44, 200, 12, juce::Justification::centredLeft);
     }
 
     void resized() override
     {
+        // narrow master strip (in a row along the bottom): everything is stacked
+        const bool compact = getWidth() < 330;
+
+        if (compact != compactMode)
+        {
+            compactMode = compact;
+            slider.setTextBoxStyle (compact ? juce::Slider::TextBoxBelow : juce::Slider::TextBoxRight, false, 62, compact ? 14 : 18);
+        }
+
         auto r = getLocalBounds().reduced (10, 6);
+
+        if (compact)
+        {
+            auto top = r.removeFromTop (18);
+            meter.setBounds (top.removeFromRight (70).withSizeKeepingCentre (70, 6));
+            r.removeFromTop (3);
+
+            auto gateRow = r.removeFromTop (22);
+            gate.setBounds (gateRow.removeFromLeft (46));     gateRow.removeFromLeft (4);
+            lockFx.setBounds (gateRow.removeFromRight (62));  gateRow.removeFromRight (4);
+            gateRel.setBounds (gateRow);
+            r.removeFromTop (3);
+
+            auto glideRow = r.removeFromTop (22);
+            glideCap = glideRow.removeFromLeft (34);
+            glideMode.setBounds (glideRow.removeFromLeft (76));  glideRow.removeFromLeft (4);
+            glideTime.setBounds (glideRow);
+            r.removeFromTop (3);
+
+            auto subRow = r.removeFromTop (22);
+            subCap = subRow.removeFromLeft (44);
+            subCut.setBounds (subRow);
+            r.removeFromTop (3);
+
+            slider.setBounds (r);
+            return;
+        }
+
         auto right = r.removeFromRight (190);
         r.removeFromRight (8);
         capX = right.getX();
@@ -703,6 +812,8 @@ private:
     LevelMeter meter;
     std::unique_ptr<SliderAtt> att;
     int capX = 0;
+    bool compactMode = false;
+    juce::Rectangle<int> glideCap, subCap;
 };
 
 } // namespace ui

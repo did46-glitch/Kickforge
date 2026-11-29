@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "Theme.h"
 #include <functional>
 
 namespace ui
@@ -18,57 +19,45 @@ inline juce::Colour ink    { 0xffffffff };   // colour of grid lines and tracks 
 inline juce::Colour knobTop { 0xff2a3142 };
 inline juce::Colour knobBot { 0xff171b25 };
 inline juce::Colour btnOff  { 0xff252c3b };
+inline juce::Colour warn1 { 0xffff5d5d };   // stereo phase warning (bad) and caution
+inline juce::Colour warn2 { 0xffffc857 };
+inline std::array<juce::Colour, 7> layerCols { { juce::Colour (0xffff4d6d), juce::Colour (0xffff9f1c), juce::Colour (0xffffd23f), juce::Colour (0xff3ddc97),
+                                                 juce::Colour (0xff3fa7ff), juce::Colour (0xffb86bff), juce::Colour (0xffe8ecf4) } };   // layer 1 - 6 and the master
+inline std::array<juce::Colour, 4> bandCols { { juce::Colour (0xffff6b6b), juce::Colour (0xff4dd0e1), juce::Colour (0xffffd54f), juce::Colour (0xffa5d6a7) } };   // EQ bands
+inline bool customMods = false;                                  // true: modulators / macros blend between two colours
+inline juce::Colour modFrom, modTo, macroFrom, macroTo;
 inline bool modern = false;                  // flat look of the newer themes
+inline int faderStyle = 0;                   // 0 classic slider, 1 animated lightning bolt
+inline int logoStyle = 0;                    // 0 flame, 1 thunderbolt
+inline std::shared_ptr<kf::LayoutNode> activeLayout;   // empty: the classic arrangement
+inline juce::String& activeThemeName() { static juce::String name ("Legacy"); return name; }   // (a function, so no String is built before JUCE is ready)
 
-inline const char* themeName (int t)
+// Makes a theme the active one (all the palette variables above follow it)
+inline void applyTheme (const Theme& t)
 {
-    static const char* n[4] = { "Legacy", "Midnight", "Graphite", "Daylight" };
-    return n[juce::jlimit (0, 3, t)];
-}
-
-inline void applyTheme (int t)
-{
-    t = juce::jlimit (0, 3, t);
-    modern = t != 0;
-
-    switch (t)
-    {
-        case 1:   // Midnight: cool dark with violet and teal
-            bg = juce::Colour (0xff0d0f14); panel = juce::Colour (0xff171a22); panel2 = juce::Colour (0xff222633);
-            textHi = juce::Colour (0xffeef1f8); textLo = juce::Colour (0xff8a93a8); hot = juce::Colour (0xff6ea8ff);
-            ember = juce::Colour (0xff8b6bff); gold = juce::Colour (0xff3fe0c0); ink = juce::Colours::white;
-            knobTop = juce::Colour (0xff2b3040); knobBot = juce::Colour (0xff1c202c); btnOff = juce::Colour (0xff2a2f3f);
-            break;
-        case 2:   // Graphite: neutral grey with amber
-            bg = juce::Colour (0xff111112); panel = juce::Colour (0xff1c1c1f); panel2 = juce::Colour (0xff2a2a2f);
-            textHi = juce::Colour (0xfff2f2f4); textLo = juce::Colour (0xff9a9aa3); hot = juce::Colour (0xff30d158);
-            ember = juce::Colour (0xffff9f0a); gold = juce::Colour (0xffffd60a); ink = juce::Colours::white;
-            knobTop = juce::Colour (0xff35353b); knobBot = juce::Colour (0xff222226); btnOff = juce::Colour (0xff303036);
-            break;
-        case 3:   // Daylight: light theme
-            bg = juce::Colour (0xffe6e9ef); panel = juce::Colour (0xfff6f7fa); panel2 = juce::Colour (0xffdde2ea);
-            textHi = juce::Colour (0xff1b2030); textLo = juce::Colour (0xff566074); hot = juce::Colour (0xff0a74e6);
-            ember = juce::Colour (0xffe65f00); gold = juce::Colour (0xffc58a00); ink = juce::Colour (0xff1b2030);
-            knobTop = juce::Colour (0xfff9fafc); knobBot = juce::Colour (0xffd5dae3); btnOff = juce::Colour (0xffd3d9e3);
-            break;
-        default:  // Legacy: the original look
-            bg = juce::Colour (0xff0b0d12); panel = juce::Colour (0xff141821); panel2 = juce::Colour (0xff1b2130);
-            textHi = juce::Colour (0xffe8ecf4); textLo = juce::Colour (0xff7d879b); hot = juce::Colour (0xff35e0ff);
-            ember = juce::Colour (0xffff7a1a); gold = juce::Colour (0xffffc857); ink = juce::Colours::white;
-            knobTop = juce::Colour (0xff2a3142); knobBot = juce::Colour (0xff171b25); btnOff = juce::Colour (0xff252c3b);
-            break;
-    }
+    bg = t.bg; panel = t.panel; panel2 = t.panel2; textHi = t.textHi; textLo = t.textLo;
+    hot = t.hot; ember = t.ember; gold = t.gold; ink = t.ink;
+    knobTop = t.knobTop; knobBot = t.knobBot; btnOff = t.btnOff; warn1 = t.warn1; warn2 = t.warn2;
+    layerCols = t.layers; bandCols = t.bands;
+    customMods = t.customMods; modFrom = t.modFrom; modTo = t.modTo; macroFrom = t.macroFrom; macroTo = t.macroTo;
+    modern = t.modern; faderStyle = t.fader; logoStyle = t.logo;
+    activeLayout = t.layout;
+    activeThemeName() = t.name;
 }
 
 inline juce::Colour layerColour (int i)
 {
-    static const juce::uint32 c[7] = { 0xffff4d6d, 0xffff9f1c, 0xffffd23f, 0xff3ddc97,
-                                       0xff3fa7ff, 0xffb86bff, 0xffe8ecf4 };
-    return juce::Colour (c[juce::jlimit (0, 6, i)]);
+    return layerCols[(size_t) juce::jlimit (0, 6, i)];
 }
 
 inline juce::Colour sourceColour (int src)
 {
+    if (customMods)
+    {
+        if (src < kf::kMods) return modFrom.interpolatedWith (modTo, (float) src / (float) (kf::kMods - 1));
+        return macroFrom.interpolatedWith (macroTo, (float) (src - kf::kMods) / (float) (kf::kMacros - 1));
+    }
+
     if (src < kf::kMods) return juce::Colour::fromHSV ((float) src / 12.0f + 0.02f, 0.6f, 1.0f, 1.0f);
     return juce::Colour::fromHSV (0.08f + 0.035f * (float) (src - kf::kMods), 0.72f, 1.0f, 1.0f);   // macros: warm gold to magenta
 }
@@ -196,6 +185,8 @@ public:
     }
 
     ~KnobSlider() override { stopTimer(); }
+
+    bool isFader = false;   // the volume faders: drawn as an animated lightning bolt by themes that ask for it
 
     void mouseEnter (const juce::MouseEvent& e) override { juce::Slider::mouseEnter (e); startTimerHz (60); }
     void mouseExit (const juce::MouseEvent& e) override { juce::Slider::mouseExit (e); startTimerHz (60); }
@@ -371,6 +362,12 @@ public:
         const float hover = ks != nullptr ? ks->hover : 0.0f;
         const float cy = (float) y + (float) h * 0.5f;
 
+        if (ks != nullptr && ks->isFader && faderStyle == 1)
+        {
+            drawBoltFader (g, x, y, w, h, sliderPos, *ks, accent, hover);
+            return;
+        }
+
         g.setColour (ink.withAlpha (0.09f));
         g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
         g.setColour (accent.withAlpha (0.9f));
@@ -395,6 +392,72 @@ public:
         g.fillEllipse (sliderPos - 9.0f, cy - 9.0f, 18.0f, 18.0f);
         g.setColour (accent.brighter (0.3f));
         g.fillEllipse (sliderPos - 5.5f, cy - 5.5f, 11.0f, 11.0f);
+    }
+
+    // The volume fader of the "bolt" themes: a jagged lightning bolt that quivers and lights up from the left up to the fader position
+    void drawBoltFader (juce::Graphics& g, int x, int y, int w, int h, float sliderPos, const KnobSlider& ks, juce::Colour accent, float hover)
+    {
+        const float t = (float) (juce::Time::getMillisecondCounterHiRes() * 0.001);
+        const float cy = (float) y + (float) h * 0.5f;
+        const float amp = juce::jlimit (3.0f, 11.0f, (float) h * 0.40f);
+        const int segs = juce::jlimit (6, 30, w / 8);
+        float ys[32];
+        juce::Path bolt;
+
+        for (int i = 0; i <= segs; ++i)
+        {
+            const float px = (float) x + (float) w * (float) i / (float) segs;
+            const float jag = (i == 0 || i == segs) ? 0.0f
+                              : ((i % 2 == 0) ? -1.0f : 1.0f) * (0.45f + 0.55f * std::fabs (std::sin ((float) i * 2.399f)));
+            const float tremble = 0.10f * std::sin (t * 11.0f + (float) i * 1.9f) + 0.05f * std::sin (t * 23.0f + (float) i * 0.7f);
+            ys[i] = cy + (jag + tremble) * amp;
+            if (i == 0) bolt.startNewSubPath (px, ys[i]); else bolt.lineTo (px, ys[i]);
+        }
+
+        g.setColour (ink.withAlpha (0.16f));
+        g.strokePath (bolt, juce::PathStrokeType (1.6f));
+
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (x - 6, y - 10, (int) std::ceil (std::max (0.0f, sliderPos - (float) x)) + 6, h + 20);
+            const float pulse = 0.5f + 0.5f * std::sin (t * 7.0f);
+            g.setColour (accent.withAlpha (0.10f + 0.08f * pulse + 0.10f * hover));
+            g.strokePath (bolt, juce::PathStrokeType (9.0f));
+            g.setColour (accent.withAlpha (0.35f + 0.15f * pulse));
+            g.strokePath (bolt, juce::PathStrokeType (4.5f));
+            g.setColour (juce::Colours::white.withAlpha (0.92f));
+            g.strokePath (bolt, juce::PathStrokeType (1.7f));
+        }
+
+        for (const auto& rg : ks.rings)   // modulation range and the live modulated value
+        {
+            g.setColour (rg.col.withAlpha (0.9f));
+            const float x0 = (float) x + std::min (rg.from, rg.to) * (float) w, x1 = (float) x + std::max (rg.from, rg.to) * (float) w;
+            g.fillRoundedRectangle (x0, (float) y, std::max (2.0f, x1 - x0), 2.5f, 1.0f);
+        }
+
+        if (ks.modValue >= 0.0f && ! ks.rings.empty())
+        {
+            g.setColour (juce::Colours::white);
+            g.fillEllipse ((float) x + ks.modValue * (float) w - 2.5f, (float) y - 1.0f, 5.0f, 5.0f);
+        }
+
+        // the spark that sits on the bolt where the fader is
+        const float u = juce::jlimit (0.0f, 1.0f, (sliderPos - (float) x) / std::max (1.0f, (float) w)) * (float) segs;
+        const int i0 = juce::jlimit (0, segs - 1, (int) u);
+        const float sy = ys[i0] + (ys[i0 + 1] - ys[i0]) * (u - (float) i0);
+
+        g.setColour (accent.withAlpha (0.30f + 0.2f * hover));
+        g.fillEllipse (sliderPos - 8.0f, sy - 8.0f, 16.0f, 16.0f);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (sliderPos - 3.5f, sy - 3.5f, 7.0f, 7.0f);
+
+        for (int k = 0; k < 3; ++k)
+        {
+            const float a = t * (6.0f + (float) k) + (float) k * 2.1f, len = 4.0f + 3.0f * std::sin (t * 17.0f + (float) k);
+            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.drawLine (sliderPos, sy, sliderPos + std::cos (a) * len, sy + std::sin (a) * len, 1.2f);
+        }
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&,

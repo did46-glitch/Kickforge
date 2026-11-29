@@ -242,7 +242,8 @@ public:
                     anyVoice = anyVoice || v.active;
                 }
 
-                const float cut = v.osc ? PL (l, kf::LP_HPF) : std::max (PL (l, kf::LP_HPF), subCut);
+                // the master sub cut only reaches sample layers that have it switched on (oscillators never get it)
+                const float cut = (v.osc || PL (l, kf::LP_MSUB) < 0.5f) ? PL (l, kf::LP_HPF) : std::max (PL (l, kf::LP_HPF), subCut);
                 if (cut > 20.5f)
                 {
                     static const float q[2] = { 0.5412f, 1.3066f };

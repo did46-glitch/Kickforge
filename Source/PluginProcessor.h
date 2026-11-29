@@ -171,8 +171,9 @@ public:
     bool canRedo() const { return ! redoStack.empty(); }
 
     //== settings that belong to the user, not to a patch
-    int getTheme() const { return theme; }
-    void setTheme (int t);
+    juce::String getThemeName() const { return themeName; }
+    void setThemeName (const juce::String& n);
+    juce::File getThemeFolder() const { return getPresetBase().getChildFile ("Themes"); }
     void setPresetBase (const juce::File& dir);
     juce::File getPresetBase() const;
 
@@ -263,7 +264,7 @@ private:
     std::atomic<int> autoVersion { 0 };
     std::array<juce::RangedAudioParameter*, kf::kMacros> macroParam {};
     std::unique_ptr<juce::PropertiesFile> settings;
-    int theme = 0;
+    juce::String themeName { "Legacy" };
 
     std::vector<juce::String> undoStack, redoStack;
     juce::String undoCurrent;

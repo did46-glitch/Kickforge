@@ -5,7 +5,7 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 endif()
 
-project(KickForge VERSION 0.3.2)
+project(KickForge VERSION 0.3.3)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,8 @@ target_sources(KickForge PRIVATE
     Source/LayerPanels.h
     Source/ModPanel.h
     Source/MatrixPanel.h
+    Source/Theme.h
+    Source/LayoutSolver.h
     Source/Viz.h)
 
 target_compile_definitions(KickForge PUBLIC

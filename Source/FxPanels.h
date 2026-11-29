@@ -264,8 +264,7 @@ public:
 private:
     static juce::Colour bandColour (int b)
     {
-        static const juce::uint32 c[4] = { 0xffff6b6b, 0xff4dd0e1, 0xffffd54f, 0xffa5d6a7 };
-        return juce::Colour (c[juce::jlimit (0, 3, b)]);
+        return bandCols[(size_t) juce::jlimit (0, 3, b)];
     }
 
     float getP (int k) const { return proc.getReal (kf::slotIdx (scope, slot, k)); }

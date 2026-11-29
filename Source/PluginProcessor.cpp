@@ -1011,16 +1011,30 @@ void KickForgeAudioProcessor::loadSettings()
     o.ignoreCaseOfKeyNames = true;
 
     settings = std::make_unique<juce::PropertiesFile> (o);
-    theme = settings->getIntValue ("theme", 0);
+
+    themeName = settings->getValue ("themeName", "");
+    if (themeName.isEmpty())   // version 3.2 stored a number
+    {
+        static const char* old[4] = { "Legacy", "Midnight", "Graphite", "Daylight" };
+        themeName = old[juce::jlimit (0, 3, settings->getIntValue ("theme", 0))];
+    }
+
+    // the example themes and the format description go into the Themes folder once per version
+    if (settings->getValue ("themesVersion", "") != "3.3")
+    {
+        ui::ThemeLibrary::exportExamples (getThemeFolder());
+        settings->setValue ("themesVersion", "3.3");
+        settings->saveIfNeeded();
+    }
 }
 
-void KickForgeAudioProcessor::setTheme (int t)
+void KickForgeAudioProcessor::setThemeName (const juce::String& n)
 {
-    theme = t;
+    themeName = n;
 
     if (settings != nullptr)
     {
-        settings->setValue ("theme", t);
+        settings->setValue ("themeName", n);
         settings->saveIfNeeded();
     }
 }

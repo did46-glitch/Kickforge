@@ -1,8 +1,27 @@
-KICKFORGE v3.2 PART 2 (FIXES)  -  UPDATE AND QUICK GUIDE
-==========================================================
+KICKFORGE v3.3  -  UPDATE AND QUICK GUIDE
+=========================================
 
-This file contains EVERYTHING: part 1 (the additions) plus all the bug fixes.
-Install only this one if you already know part 1 works for you.
+This file contains everything of v3.2 (additions and fixes) plus the changes below.
+
+NEW IN 3.3
+----------
+ - Master sub cut per layer: every SAMPLE layer has a switch "Uses master sub cut"
+   (layer tab, next to Pitch mode). On = the master Sub cut fader cuts this layer
+   (that is how it always worked), off = this layer ignores the master sub cut.
+   Oscillator layers are never cut by it.
+ - Theme folder: Preset menu > Theme > "Open the theme folder". Put .kftheme files in
+   there, then Preset menu > Theme > "Reload themes" and pick the theme. The folder
+   lives next to your preset folder (Documents\KickForge\Themes unless you chose
+   another preset folder). The built-in themes are written there as examples and
+   THEMES.txt explains the file format. To get a new theme, ask Claude and drag
+   the file in. (If you ask in a new chat, attach THEMES.txt or any .kftheme file
+   from that folder, so the exact format is known.)
+ - Themes can now change much more than colours: where the parts of the plugin sit
+   (a layout tree), the look of the volume faders and the symbol next to the name.
+ - New theme "Electrical": all lights in shades of blue, layer strips in a row along
+   the bottom, effects on top, layer / modulation / matrix tabs on the left of the
+   middle, visualizer on the right, animated lightning-bolt volume faders and a
+   thunderbolt next to the KickForge name. The window can still be stretched.
 
 UPDATE (about 20 minutes, browser only)
 ---------------------------------------
@@ -12,7 +31,7 @@ UPDATE (about 20 minutes, browser only)
      - the folder  "Source"
      - the file    "CMakeLists.txt"
    (Do NOT upload the hidden ".github" folder; your workflow stays as it is.)
-   Files with the same name are replaced, new ones are added (MatrixPanel.h is new).
+   Files with the same name are replaced, new ones are added (Theme.h and LayoutSolver.h are new).
 4. "Commit changes". The build starts by itself.
 5. Actions tab > newest run > "Artifacts" > download KickForge-Windows.
 6. CLOSE YOUR DAW, copy KickForge.vst3 over the old one in
@@ -24,8 +43,8 @@ Patches saved with v3.0 and v3.1 still load. Modulator drawings are converted to
 the new breakpoint format. Oscillator layers no longer have a Root note: an
 old patch with an oscillator that used a Root other than C2 sounds different.
 
-FIXED IN 3.2
-------------
+FIXED IN 3.2 (already in the version before)
+---------------------------------------------
  1. Drawing in the modulator editor only worked when you started outside the frame
     (an invisible label covered the drawing area). Gone with the new editor.
  2. Effect tabs could not be dragged from right to left. Fixed.
@@ -97,7 +116,7 @@ Effects
 Workflow
   Undo / Redo         Buttons in the header, Ctrl+Z and Ctrl+Y.
   Themes              Preset menu > Theme: Legacy (the old look), Midnight,
-                      Graphite, Daylight.
+                      Graphite, Daylight, Electrical, and any theme in your theme folder.
   Preset folder       Preset menu > "Open the preset folder" / "Choose another".
   Host automation     Right-click any knob > "Assign to the next free automation
                       slot". The 64 slots appear in your DAW as "Auto 1: ..." and

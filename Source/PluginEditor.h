@@ -37,6 +37,18 @@ private:
     void drawLogo (juce::Graphics& g);
     void disarmInit();
 
+    // layout: the classic arrangement, or the tree of the active theme
+    void classicLayout();
+    void treeLayout (const kf::LayoutNode& root);
+    void layoutHeader (juce::Rectangle<int> area);
+    void placeTabButtons (juce::Rectangle<int> bar, const std::vector<int>& which);
+    void applyTabVisibility();
+
+    struct PanelSlot { juce::Rectangle<int> r; bool placed = false, inTabs = false; };
+    PanelSlot panelSlot[3];                 // layer, modulation, matrix
+    bool tabButtonShown[3] = { true, true, true };
+    bool rackPlaced = false, classicMode = true;
+
     KickForgeAudioProcessor& proc;
     std::function<void()> onThemeChanged;
     ui::KickLnF lnf;

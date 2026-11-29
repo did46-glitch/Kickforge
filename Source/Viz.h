@@ -280,7 +280,7 @@ private:
             g.setColour (layerColour (i).withAlpha (pv.audible[(size_t) i] ? 1.0f : 0.3f));
             g.fillEllipse ((float) x, (float) legendArea.getCentreY() - 4.0f, 8.0f, 8.0f);
 
-            g.setColour (cr < -0.2f ? juce::Colour (0xffff5d5d) : (cr < 0.2f ? juce::Colour (0xffffc857) : textHi));
+            g.setColour (cr < -0.2f ? warn1 : (cr < 0.2f ? warn2 : textHi));
             g.drawText ("Layer " + juce::String (i + 1) + " " + (cr >= 0.0f ? "+" : "") + juce::String (cr, 2),
                         x + 12, legendArea.getY(), 100, legendArea.getHeight(), juce::Justification::centredLeft);
             x += 112;

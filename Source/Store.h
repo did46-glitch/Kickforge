@@ -49,7 +49,7 @@ inline float toReal (const PInfo& p, float n)
 //==============================================================================
 enum LP { LP_LEVEL, LP_AMP, LP_PITCH, LP_MUTE, LP_SOLO, LP_LOCK, LP_KEY, LP_ROOT, LP_INV, LP_PRE, LP_START,
           LP_END, LP_TAIL, LP_HPF, LP_SRC, LP_WAVE, LP_MODE, LP_PAN, LP_LEN, LP_STRETCH, LP_COUNT,
-          LP_GRAIN = 24, LP_SEARCH, LP_FADEOUT, LP_GATE, LP_BOOST, LP_OCT, LP_DICE, LP_TOTAL };
+          LP_GRAIN = 24, LP_SEARCH, LP_FADEOUT, LP_GATE, LP_BOOST, LP_OCT, LP_DICE, LP_MSUB, LP_TOTAL };
 
 inline const PInfo kLayerInfo[LP_TOTAL] =
 {
@@ -67,6 +67,7 @@ inline const PInfo kLayerInfo[LP_TOTAL] =
     PB ("-"), PB ("-"), PB ("-"), PB ("-"),
     PF ("Grain", 20.0f, 200.0f, 46.0f, F_MS), PF ("Search", 2.0f, 30.0f, 13.0f, F_MS), PF ("Fade out", 0.0f, 500.0f, 1.5f, F_MS, 0.4f),
     PB ("Gate with note"), PF ("Boost", 0.0f, 24.0f, 0.0f, F_DB), PF ("Octave", -4.0f, 2.0f, 0.0f, F_INT), PB ("Randomise"),
+    PB ("Master sub cut", 1.0f),
 };
 
 enum MP { MP_TYPE, MP_TIME, MP_RATE, MP_SYNC, MP_DIV, MP_DELAY, MP_SMOOTH, MP_BIP, MP_COUNT };
