@@ -365,7 +365,7 @@ private:
 class LayerStrip : public juce::Component, public juce::FileDragAndDropTarget, public DragHoverSwitch
 {
 public:
-    std::function<void (int)> onSelect;
+    std::function<void (int)> onSelect, onReload;   // onReload: the layer was changed (Init, sample dropped): rebuild what shows it
 
     LayerStrip (KickForgeAudioProcessor& p, int index)
         : proc (p), slot (index), accent (layerColour (index)),
@@ -402,7 +402,7 @@ public:
             disarmInit();
             proc.initLayer (slot);
             refresh();
-            if (onSelect) onSelect (slot);
+            if (onReload) onReload (slot); else if (onSelect) onSelect (slot);
         };
         addAndMakeVisible (initBtn);
 
@@ -550,7 +550,7 @@ public:
         {
             proc.loadSample (slot, juce::File (files[0]));
             refresh();
-            if (onSelect) onSelect (slot);
+            if (onReload) onReload (slot); else if (onSelect) onSelect (slot);
         }
     }
 

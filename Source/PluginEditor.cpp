@@ -9,6 +9,7 @@ KickForgeBody::KickForgeBody (KickForgeAudioProcessor& p, int startLayer, int st
     {
         auto s = std::make_unique<ui::LayerStrip> (proc, i);
         s->onSelect = [this] (int idx) { selectLayer (idx); };
+        s->onReload = [this] (int idx) { selectLayer (idx, true); };
         addAndMakeVisible (*s);
         strips.push_back (std::move (s));
     }
@@ -143,11 +144,16 @@ void KickForgeBody::applyTabVisibility()
     if (rack != nullptr) rack->setVisible (rackPlaced && ! (classicMode && tab == 2));   // classic: the matrix also covers the rack
 }
 
-void KickForgeBody::selectLayer (int i)
+void KickForgeBody::selectLayer (int i, bool force)
 {
     selLayer = i;
     for (int k = 0; k < (int) strips.size(); ++k) strips[(size_t) k]->setSelected (k == i);
     master.setSelected (false);
+
+    // a click on a button of the layer that is already open must not rebuild the panels under the mouse
+    if (! force && layerShown == i && rackScope == i) return;
+
+    layerShown = i;
     layerPanel.setLayer (i);
     setRackScope (i);
 }
@@ -156,11 +162,13 @@ void KickForgeBody::selectMaster()
 {
     for (auto& s : strips) s->setSelected (false);
     master.setSelected (true);
+    if (rackScope == kNumSlots) return;
     setRackScope (kNumSlots);
 }
 
 void KickForgeBody::setRackScope (int s)
 {
+    rackScope = s;
     rack.reset();
     rack = std::make_unique<ui::FxRack> (proc, s);
     addAndMakeVisible (*rack);
@@ -170,6 +178,7 @@ void KickForgeBody::setRackScope (int s)
 void KickForgeBody::refreshAll()
 {
     for (auto& s : strips) s->refresh();
+    layerShown = selLayer;
     layerPanel.setLayer (selLayer);
     setRackScope (master.selected ? kNumSlots : selLayer);
     shownName = {};
@@ -562,9 +571,10 @@ void KickForgeBody::classicLayout()
 // the arrangement of a theme with its own layout tree (see THEMES.txt)
 void KickForgeBody::treeLayout (const kf::LayoutNode& root)
 {
-    for (auto& s : strips) s->setVisible (false);
-    master.setVisible (false);
-    viz.setVisible (false);
+    // Which parts the layout shows is collected first and applied once at the end. Hiding a strip and showing it
+    // again while the mouse is pressed on one of its buttons (selecting a layer lays everything out again)
+    // would cancel the click.
+    bool stripsPlaced = false, masterPlaced = false, vizPlaced = false;
 
     std::vector<kf::Placed> placed;
     kf::solveLayout (root, { 0, 0, getWidth(), getHeight() }, placed);
@@ -584,7 +594,7 @@ void KickForgeBody::treeLayout (const kf::LayoutNode& root)
         else if (n.type == "viz")
         {
             viz.setBounds (rect);
-            viz.setVisible (true);
+            vizPlaced = true;
         }
         else if (n.type == "fx")
         {
@@ -594,7 +604,7 @@ void KickForgeBody::treeLayout (const kf::LayoutNode& root)
         else if (n.type == "master")
         {
             master.setBounds (rect);
-            master.setVisible (true);
+            masterPlaced = true;
         }
         else if (n.type == "strips")
         {
@@ -602,15 +612,14 @@ void KickForgeBody::treeLayout (const kf::LayoutNode& root)
             const auto rects = kf::stripRects (n, p.r, kNumSlots, &m);
 
             for (size_t i = 0; i < strips.size() && i < rects.size(); ++i)
-            {
                 strips[i]->setBounds (toRect (rects[i]));
-                strips[i]->setVisible (true);
-            }
+
+            stripsPlaced = true;
 
             if (n.master)
             {
                 master.setBounds (toRect (m));
-                master.setVisible (true);
+                masterPlaced = true;
             }
         }
         else if (panelIndex (n.type) >= 0)
@@ -637,6 +646,10 @@ void KickForgeBody::treeLayout (const kf::LayoutNode& root)
     if (! panelSlot[tab].placed)
         for (int p = 0; p < 3; ++p)
             if (panelSlot[p].placed) { tab = p; break; }
+
+    for (auto& s : strips) s->setVisible (stripsPlaced);   // no change while the layout stays the same
+    master.setVisible (masterPlaced);
+    viz.setVisible (vizPlaced);
 }
 
 

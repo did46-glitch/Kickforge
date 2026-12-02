@@ -1,7 +1,14 @@
-KICKFORGE v3.3  -  UPDATE AND QUICK GUIDE
-=========================================
+KICKFORGE v3.3.1  -  UPDATE AND QUICK GUIDE
+===========================================
 
 This file contains everything of v3.2 (additions and fixes) plus the changes below.
+
+FIXED IN 3.3.1
+--------------
+ - The buttons of the layer strips (solo, mute, random, folder, init ...) did not react
+   in the Electrical theme: the window re-arranged itself in the middle of the click and
+   the click was lost. Fixed. Pressing a button of the layer that is already open also no
+   longer rebuilds the layer panel and the effect rack.
 
 NEW IN 3.3
 ----------

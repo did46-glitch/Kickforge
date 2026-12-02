@@ -26,7 +26,7 @@ public:
 
 private:
     void timerCallback() override;
-    void selectLayer (int i);
+    void selectLayer (int i, bool force = false);
     void selectMaster();
     void setRackScope (int s);
     void showTab (int t);
@@ -71,7 +71,7 @@ private:
     juce::String shownName;
     float phase = 0.0f;
     float lastPlayhead = -1.0f;
-    int selLayer = 0, tab = 0;
+    int selLayer = 0, tab = 0, rackScope = -1, layerShown = -1;
     bool confirmInit = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickForgeBody)
